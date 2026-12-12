@@ -188,7 +188,7 @@ fn save_backend_matches_the_cpp_on_disk() {
     );
     let memory = || {
         (0..0x1000 / 4)
-            .map(|i| AtomicU32::new(i * 0x0101_0101))
+            .map(|i: u32| AtomicU32::new(i.wrapping_mul(0x0101_0101)))
             .collect::<Vec<_>>()
     };
     let sides = Sides {

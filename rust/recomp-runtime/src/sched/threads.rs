@@ -25,6 +25,11 @@ use recomp_abi::GuestMemory;
 use super::{Host, Ptr, RUNNING_QUEUE, Scheduler, ThreadState, field, priority, set_state, thread};
 use crate::sync::{Semaphore, lock};
 
+/// Each game thread's stack. Recompiled code can nest deeply with large frames; the C++'s
+/// `std::thread`s get the platform default, 8 MiB on Linux (glibc follows `ulimit -s`) and
+/// 1 MiB on Windows, where Rust's default is 2 MiB. 8 MiB covers both.
+const GAME_THREAD_STACK: usize = 8 * 1024 * 1024;
+
 /// The panic payload that ends a game thread (`ultramodern::thread_terminated`).
 #[derive(Debug)]
 pub struct ThreadTerminated;
@@ -256,6 +261,7 @@ impl<P: Platform> Scheduler<Threads<P>> {
             .replace('\0', " ");
         let handle = std::thread::Builder::new()
             .name(name)
+            .stack_size(GAME_THREAD_STACK)
             .spawn(move || self.thread_main(mem, t, entry, arg, context_id))
             .expect("spawn a game thread");
         *lock(&context.host_thread) = Some(handle);

@@ -55,6 +55,19 @@ pub unsafe extern "C" fn recomp_abi_install_guest_memory_reserved(
     install_guest_memory(unsafe { GuestMemory::from_reservation(rdram, len_bytes, reserved_bytes) })
 }
 
+/// The registered RDRAM, for a runtime function the C++ calls with an `rdram` pointer but no
+/// context (`osSendMesg(rdram, ...)`). Panics if memory isn't registered or `rdram` isn't it.
+#[track_caller]
+pub fn memory_at(rdram: *mut u8) -> &'static GuestMemory<'static> {
+    let memory = guest_memory().expect("runtime function called before install_guest_memory");
+    assert_eq!(
+        rdram,
+        memory.as_ptr(),
+        "rdram pointer doesn't match the installed guest memory"
+    );
+    memory
+}
+
 /// Turns the arguments of an exported function into safe references. Used by
 /// [`recomp_export!`](crate::recomp_export); not meant to be called directly.
 ///

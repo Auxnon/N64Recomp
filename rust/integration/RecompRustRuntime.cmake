@@ -5,7 +5,7 @@
 #   recomp_add_fast3d_renderer(MyGame)   # only with -DRECOMP_RUST_FAST3D=ON
 #
 # The runtime sources need the guards from runtime.patch (next to this file): with
-# RECOMP_RUST_RUNTIME defined, librecomp drops the C++ definitions recomp-runtime replaces
+# RECOMP_RUST_RUNTIME defined, librecomp and ultramodern drop the C++ definitions recomp-runtime replaces
 # and registers RDRAM with recomp_abi_install_guest_memory once it is mapped.
 
 set(RECOMP_RUST_DIR "${CMAKE_CURRENT_LIST_DIR}/.." CACHE PATH "Path to the n64recomp Rust workspace")
@@ -16,7 +16,8 @@ option(RECOMP_RUST_FAST3D "Include the fast3d-rs renderer (rust/recomp-render) i
 # A game that emulates the TLB defines osUnmapTLBAll itself; set this OFF for it, or the
 # runtime's empty one collides with it at link time.
 option(RECOMP_RUST_TLB_STUB "Include the runtime's empty osUnmapTLBAll" ON)
-set(RECOMP_RUST_FEATURE_LIST "")
+# The scheduler's C exports (src/cxx/sched.rs) are always on in a game build.
+set(RECOMP_RUST_FEATURE_LIST scheduler)
 if (RECOMP_RUST_TLB_STUB)
     list(APPEND RECOMP_RUST_FEATURE_LIST tlb-stub)
 endif()
@@ -48,6 +49,10 @@ function(recomp_link_rust_runtime librecomp_target)
     add_dependencies(${librecomp_target} recomp_runtime_cargo)
     target_compile_definitions(${librecomp_target} PRIVATE RECOMP_RUST_RUNTIME)
     target_link_libraries(${librecomp_target} PUBLIC recomp_runtime_rs)
+    # ultramodern's scheduler forwards to Rust too, and the Rust scheduler calls back into its
+    # threads.cpp.
+    target_compile_definitions(ultramodern PRIVATE RECOMP_RUST_RUNTIME)
+    target_link_libraries(ultramodern PUBLIC recomp_runtime_rs)
 endfunction()
 
 # Adds the C++ RendererContext that forwards to fast3d (fast3d_render_context.cpp) to the game

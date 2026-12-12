@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 recomp-abi = { path = "../recomp-abi" }
-recomp-runtime = { path = "../recomp-runtime" }
+recomp-runtime = { path = "../recomp-runtime", default-features = false, features = ["tlb-stub"] }
 
 [build-dependencies]
 cc = "1"

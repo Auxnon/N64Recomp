@@ -323,3 +323,152 @@ index 9dd263b..c719b08 100644
  }
  
 +#endif
+diff --git a/ultramodern/src/mesgqueue.cpp b/ultramodern/src/mesgqueue.cpp
+index 6f38e02..4fc8ab9 100644
+--- a/ultramodern/src/mesgqueue.cpp
++++ b/ultramodern/src/mesgqueue.cpp
+@@ -5,6 +5,24 @@
+ #include "ultramodern/ultra64.h"
+ #include "ultramodern/ultramodern.hpp"
+ 
++#ifdef RECOMP_RUST_RUNTIME
++// Implemented in Rust (n64recomp/rust/recomp-runtime/src/sched), which exports
++// osCreateMesgQueue, osSendMesg, osJamMesg and osRecvMesg; these forward to it.
++extern "C" {
++    void recomp_rs_wait_for_external_message(uint8_t* rdram);
++    void recomp_rs_wait_for_external_message_timed(uint8_t* rdram, uint32_t millis);
++}
++
++void ultramodern::wait_for_external_message(RDRAM_ARG1) {
++    recomp_rs_wait_for_external_message(PASS_RDRAM1);
++}
++
++void ultramodern::wait_for_external_message_timed(RDRAM_ARG1, u32 millis) {
++    recomp_rs_wait_for_external_message_timed(PASS_RDRAM millis);
++}
++
++#else
++
+ struct QueuedMessage {
+     PTR(OSMesgQueue) mq;
+     OSMesg mesg;
+@@ -192,3 +210,5 @@ extern "C" s32 osRecvMesg(RDRAM_ARG PTR(OSMesgQueue) mq_, PTR(OSMesg) msg_, s32
+ 
+     return received ? 0 : -1;
+ }
++
++#endif
+diff --git a/ultramodern/src/scheduling.cpp b/ultramodern/src/scheduling.cpp
+index a22f747..030b2d1 100644
+--- a/ultramodern/src/scheduling.cpp
++++ b/ultramodern/src/scheduling.cpp
+@@ -1,5 +1,23 @@
+ #include "ultramodern/ultramodern.hpp"
+ 
++#ifdef RECOMP_RUST_RUNTIME
++// Implemented in Rust (n64recomp/rust/recomp-runtime/src/sched), which also exports pause_self,
++// yield_self and yield_self_1ms; these forward to it.
++extern "C" {
++    void recomp_rs_schedule_running_thread(uint8_t* rdram, int32_t t);
++    void recomp_rs_check_running_queue(uint8_t* rdram);
++}
++
++void ultramodern::schedule_running_thread(RDRAM_ARG PTR(OSThread) t_) {
++    recomp_rs_schedule_running_thread(PASS_RDRAM t_);
++}
++
++void ultramodern::check_running_queue(RDRAM_ARG1) {
++    recomp_rs_check_running_queue(PASS_RDRAM1);
++}
++
++#else
++
+ void ultramodern::schedule_running_thread(RDRAM_ARG PTR(OSThread) t_) {
+     debug_printf("[Scheduling] Adding thread %d to the running queue\n", TO_PTR(OSThread, t_)->id);
+     thread_queue_insert(PASS_RDRAM running_queue, t_);
+@@ -46,3 +64,5 @@ extern "C" void yield_self_1ms(RDRAM_ARG1) {
+     ultramodern::wait_for_external_message_timed(PASS_RDRAM1, 1);
+     ultramodern::check_running_queue(PASS_RDRAM1);
+ }
++
++#endif
+diff --git a/ultramodern/src/threadqueue.cpp b/ultramodern/src/threadqueue.cpp
+index f9c0fa1..bb78384 100644
+--- a/ultramodern/src/threadqueue.cpp
++++ b/ultramodern/src/threadqueue.cpp
+@@ -2,6 +2,38 @@
+ 
+ #include "ultramodern/ultramodern.hpp"
+ 
++#ifdef RECOMP_RUST_RUNTIME
++// Implemented in Rust (n64recomp/rust/recomp-runtime/src/sched); these forward to it.
++extern "C" {
++    void recomp_rs_thread_queue_insert(uint8_t* rdram, int32_t queue, int32_t t);
++    int32_t recomp_rs_thread_queue_pop(uint8_t* rdram, int32_t queue);
++    bool recomp_rs_thread_queue_remove(uint8_t* rdram, int32_t queue, int32_t t);
++    bool recomp_rs_thread_queue_empty(uint8_t* rdram, int32_t queue);
++    int32_t recomp_rs_thread_queue_peek(uint8_t* rdram, int32_t queue);
++}
++
++void ultramodern::thread_queue_insert(RDRAM_ARG PTR(PTR(OSThread)) queue_, PTR(OSThread) toadd_) {
++    recomp_rs_thread_queue_insert(PASS_RDRAM queue_, toadd_);
++}
++
++PTR(OSThread) ultramodern::thread_queue_pop(RDRAM_ARG PTR(PTR(OSThread)) queue_) {
++    return recomp_rs_thread_queue_pop(PASS_RDRAM queue_);
++}
++
++bool ultramodern::thread_queue_remove(RDRAM_ARG PTR(PTR(OSThread)) queue_, PTR(OSThread) t_) {
++    return recomp_rs_thread_queue_remove(PASS_RDRAM queue_, t_);
++}
++
++bool ultramodern::thread_queue_empty(RDRAM_ARG PTR(PTR(OSThread)) queue_) {
++    return recomp_rs_thread_queue_empty(PASS_RDRAM queue_);
++}
++
++PTR(OSThread) ultramodern::thread_queue_peek(RDRAM_ARG PTR(PTR(OSThread)) queue_) {
++    return recomp_rs_thread_queue_peek(PASS_RDRAM queue_);
++}
++
++#else
++
+ static PTR(OSThread) running_queue_impl = NULLPTR;
+ 
+ static PTR(OSThread)* queue_to_ptr(RDRAM_ARG PTR(PTR(OSThread)) queue) {
+@@ -65,3 +97,5 @@ PTR(OSThread) ultramodern::thread_queue_peek(RDRAM_ARG PTR(PTR(OSThread)) queue_
+     PTR(OSThread)* queue = queue_to_ptr(PASS_RDRAM queue_);
+     return *queue;
+ }
++
++#endif
+diff --git a/ultramodern/src/threads.cpp b/ultramodern/src/threads.cpp
+index 812c556..9f40d2b 100644
+--- a/ultramodern/src/threads.cpp
++++ b/ultramodern/src/threads.cpp
+@@ -337,6 +337,26 @@ PTR(OSThread) ultramodern::this_thread() {
+     return thread_self;
+ }
+ 
++#ifdef RECOMP_RUST_RUNTIME
++// The host threads behind recomp-runtime's scheduler (n64recomp/rust/recomp-runtime/src/cxx/sched.rs).
++// The waits can throw ultramodern::thread_terminated through the Rust callers, which allow it.
++extern "C" int32_t recomp_this_thread() {
++    return thread_self;
++}
++
++extern "C" bool recomp_is_game_thread() {
++    return ::is_game_thread;
++}
++
++extern "C" void recomp_run_next_thread_and_wait(uint8_t* rdram) {
++    ultramodern::run_next_thread_and_wait(PASS_RDRAM1);
++}
++
++extern "C" void recomp_resume_thread_and_wait(uint8_t* rdram, int32_t t) {
++    ultramodern::resume_thread_and_wait(PASS_RDRAM TO_PTR(OSThread, t));
++}
++#endif
++
+ static std::thread thread_cleaner_thread;
+ static moodycamel::BlockingConcurrentQueue<UltraThreadContext*> deleted_threads{};
+ extern std::atomic_bool exited;

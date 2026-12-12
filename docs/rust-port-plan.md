@@ -222,10 +222,11 @@ Which side hosts the build:
 3. `GameFn::call`: calling an `unsafe extern "C" fn(*mut u8, *mut recomp_context)`
    (`LOOKUP_FUNC` targets, thread entry points).
 4. Creating a wgpu surface from the SDL window's raw handles.
-5. The C boundary with the runtime still in C++ (`recomp-runtime/src/cxx.rs`), both ways:
+5. The C boundary with the runtime still in C++ (`recomp-runtime/src/cxx/`), both ways:
    one thin safe wrapper per C function Rust calls, and the `recomp_rs_*` entry points C++
-   forwards into (taking C strings and buffers). No other module touches C. It shrinks as
-   those parts are ported.
+   forwards into (taking C strings and buffers), plus the libultra functions the C++ calls
+   by their C names (`osSendMesg`). No other module touches C. It shrinks as those parts are
+   ported.
 
 CI fails if `unsafe` appears outside these modules (a grep check plus `forbid` attributes).
 
@@ -380,6 +381,25 @@ Notes:
     backend (verbatim from `pi.cpp` and `files.cpp`) and runs both on real files in scratch
     folders: an existing file, a backup-only file, a short file, bursts of writes, and a save
     that can't be written; the in-memory save, guest memory and every file must match.
+  - Step 4a (2026-12-12): thread queues, run-queue decisions and message queues
+    (`threadqueue.cpp`, `scheduling.cpp`, `mesgqueue.cpp`) are in `recomp-runtime/src/sched`.
+    The host threads are still `threads.cpp`'s: the scheduler pauses and resumes them through
+    four C functions it exports, behind a `Host` trait. Rust exports `osCreateMesgQueue`,
+    `osSendMesg`, `osJamMesg`, `osRecvMesg`, `pause_self` and `yield_self*` by their C names
+    (the `scheduler` feature, on in game builds), and ultramodern's C++ functions forward to
+    the rest. Destroying a thread still throws `ultramodern::thread_terminated` from inside a
+    wait, so every Rust function that can reach one is `extern "C-unwind"`.
+    `recomp-runtime-ctest`'s `sched` test runs 200 random scripts of 400 operations through
+    the Rust and verbatim copies of the C++: blocking sends and receives, jams, host-thread
+    messages, priority hand-overs. When a thread pauses, the script has another thread act
+    (receive from the queue it's blocked on, say) and then resumes it. Results, guest memory,
+    the running queue and every pause must match; about 9,000 pauses are checked.
+    Kept as in the C++, to fix after the port: `thread_queue_remove` only looks at the head
+    of the queue, so removing any other thread loops forever, and it leaves the removed
+    thread's `queue` field set. (`osSetThreadPri` and `osDestroyThread` on a queued thread
+    that isn't first in its queue would hang.)
+    Next, 4b: `threads.cpp` (host threads, thread exit without C++ exceptions), then the
+    timer and the VI/event thread.
 - At the end, switch the build so Cargo hosts it (see Layout).
 
 ### Phase 6 (optional): generating Rust instead of C

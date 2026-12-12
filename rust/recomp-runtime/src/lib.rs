@@ -17,6 +17,7 @@ pub mod pak;
 pub mod pi;
 pub mod print;
 pub mod saving;
+pub mod sched;
 pub mod stubs;
 pub mod ultra;
 

@@ -14,6 +14,9 @@ use recomp_abi::GuestMemory;
 
 use crate::saving;
 
+#[cfg(feature = "scheduler")]
+pub mod sched;
+
 unsafe extern "C" {
     fn recomp_save_type() -> u32;
     fn recomp_eeprom_allowed() -> bool;
@@ -26,6 +29,11 @@ unsafe extern "C" {
     fn recomp_fatal_error(message: *const c_char) -> !;
     fn recomp_message_box(message: *const c_char);
     fn recomp_exited() -> bool;
+}
+
+// Without the Rust scheduler, the C++ (or a test's stand-in) defines it.
+#[cfg(not(feature = "scheduler"))]
+unsafe extern "C-unwind" {
     fn osSendMesg(rdram: *mut u8, mq: i32, msg: i32, flag: i32) -> i32;
 }
 
@@ -105,8 +113,15 @@ pub fn flash_handle() -> i32 {
 pub const OS_MESG_NOBLOCK: i32 = 0;
 
 /// `osSendMesg(mq, msg, flag)`.
+#[cfg(feature = "scheduler")]
 pub fn send_mesg(mem: &GuestMemory, mq: i32, msg: i32, flag: i32) -> i32 {
-    // SAFETY: the C++ message queue code takes the guest RDRAM and a guest pointer.
+    sched::SCHEDULER.send_mesg(mem, mq, msg, flag)
+}
+
+/// `osSendMesg(mq, msg, flag)`.
+#[cfg(not(feature = "scheduler"))]
+pub fn send_mesg(mem: &GuestMemory, mq: i32, msg: i32, flag: i32) -> i32 {
+    // SAFETY: the C message queue code takes the guest RDRAM and a guest pointer.
     unsafe { osSendMesg(mem.as_ptr(), mq, msg, flag) }
 }
 

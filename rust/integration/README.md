@@ -21,8 +21,10 @@ These are the steps used to build Zelda64Recomp (`b65c482`, Majora's Mask US) ag
      - Guards three UI calls the game makes without the menus (graphics-options refresh,
        fullscreen toggle, mouse activation) and quits directly on window close under fast3d.
    - `runtime.patch` (N64ModernRuntime): behind `RECOMP_RUST_RUNTIME`, removes the C++
-     functions the Rust crate replaces and registers RDRAM with
-     `recomp_abi_install_guest_memory`.
+     functions the Rust crate replaces (or forwards them to it), exports the few C++ pieces
+     Rust calls back into (the save type, the ROM, `threads.cpp`'s host threads) and
+     registers RDRAM with `recomp_abi_install_guest_memory`. `RecompRustRuntime.cmake`
+     defines `RECOMP_RUST_RUNTIME` for both `librecomp` and `ultramodern`.
 3. With clang 22, also move the runtime's pinned fmt to 12.1.0:
    `git -C lib/N64ModernRuntime/N64Recomp/lib/fmt checkout 407c905e`.
    Upstream N64Recomp made the same change in `81213c1`.

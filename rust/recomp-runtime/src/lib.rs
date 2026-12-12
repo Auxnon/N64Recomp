@@ -19,6 +19,7 @@ pub mod print;
 pub mod saving;
 pub mod sched;
 pub mod stubs;
+pub mod sync;
 pub mod ultra;
 
 /// The fast3d renderer's C entry points (`recomp_render_fast3d_*`), linked into the same

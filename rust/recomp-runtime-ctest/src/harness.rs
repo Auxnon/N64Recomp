@@ -8,7 +8,7 @@ use recomp_abi::{GuestMemory, RDRAM_BASE, RecompContext, install_guest_memory, r
 use crate::{RuntimeFn, backend};
 
 /// A Rust runtime export.
-pub type RustFn = extern "C" fn(*mut u8, *mut RecompContext);
+pub type RustFn = extern "C-unwind" fn(*mut u8, *mut RecompContext);
 
 /// xorshift64*
 pub struct Rng(pub u64);

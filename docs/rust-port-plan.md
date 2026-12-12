@@ -398,8 +398,24 @@ Notes:
     of the queue, so removing any other thread loops forever, and it leaves the removed
     thread's `queue` field set. (`osSetThreadPri` and `osDestroyThread` on a queued thread
     that isn't first in its queue would hang.)
-    Next, 4b: `threads.cpp` (host threads, thread exit without C++ exceptions), then the
-    timer and the VI/event thread.
+  - Step 4b (2026-12-12): game threads (`threads.cpp`) are in
+    `recomp-runtime/src/sched/threads.rs`: one host thread per `OSThread`, handing over
+    through semaphores, with `osCreateThread`, `osStartThread`, `osStopThread`,
+    `osDestroyThread`, `osSetThreadPri`, `osGetThreadPri` and `osGetThreadId` exported by
+    their C names. The `OSThread`'s 8-byte `context` field holds an id instead of a host
+    pointer. A destroyed thread now ends with a Rust panic carrying `ThreadTerminated`
+    (raised with `resume_unwind`, so silent), caught at the thread's entry; any other panic
+    aborts. librecomp runs the game's entry point through Rust so the main thread can end
+    the same way, and exports `run_thread_function` and the thread-name callback to Rust.
+    `recomp_export!` functions and `RecompFunc` are now `extern "C-unwind"` (same calling
+    convention), since that unwind passes through recompiled code.
+    `recomp-runtime-ctest`'s `threads` test runs 600 scenarios on real host threads through
+    the Rust and verbatim copies of the C++ (`threads.cpp` with the 4a files). Scripted
+    threads send, jam and receive messages, create, start, stop and destroy threads
+    (themselves included) and change priorities, under an idle thread that ends the
+    scenario; the log of every call and result, and guest memory, must match. Dropping the
+    run-queue check after a priority change fails it at seed 121.
+    Next: the timer (`timer.cpp`) and the VI/event thread (`events.cpp`).
 - At the end, switch the build so Cargo hosts it (see Layout).
 
 ### Phase 6 (optional): generating Rust instead of C

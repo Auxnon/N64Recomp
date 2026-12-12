@@ -1,52 +1,54 @@
-//! The scheduler's C boundary (`crate::sched`): libultra's message-queue functions and
-//! `pause_self`/`yield_self`, exported under their C names, and the `recomp_rs_*` thread-queue
-//! and scheduling functions `runtime.patch` forwards ultramodern's C++ to. The host threads
-//! are still `threads.cpp`'s, reached through `recomp_*` functions it exports.
+//! The scheduler's C boundary (`crate::sched`): libultra's thread and message-queue functions
+//! and `pause_self`/`yield_self`, exported under their C names, and the `recomp_rs_*`
+//! functions `runtime.patch` forwards ultramodern's C++ to. The scheduler calls back into
+//! librecomp to run a thread's function and to name its host thread.
 //!
-//! Pausing a game thread can end it: `threads.cpp` throws `ultramodern::thread_terminated`
-//! from inside the wait when the thread was destroyed meanwhile, and catches it at the
-//! thread's entry. The exception passes through these functions, so every one that can
-//! reach a wait is `extern "C-unwind"`, and none holds a lock across one.
+//! Pausing a game thread can end it (see `sched::threads`): the unwind passes through these
+//! functions, so every one that can reach a wait is `extern "C-unwind"`.
 
-use recomp_abi::GuestMemory;
+use std::ffi::c_char;
+
 use recomp_abi::export::memory_at;
+use recomp_abi::{GameFn, GuestMemory, RecompContext, RecompFunc};
 
+use crate::sched::threads::{Platform, Threads, run_entrypoint};
 use crate::sched::{Host, Ptr, Scheduler, create_mesg_queue};
 
 unsafe extern "C-unwind" {
-    fn recomp_this_thread() -> i32;
-    fn recomp_is_game_thread() -> bool;
-    fn recomp_run_next_thread_and_wait(rdram: *mut u8);
-    fn recomp_resume_thread_and_wait(rdram: *mut u8, t: i32);
+    fn recomp_run_thread_function(rdram: *mut u8, entry: i32, sp: i32, arg: i32);
 }
 
-/// `threads.cpp`'s host threads.
-pub struct CxxHost;
+unsafe extern "C" {
+    fn recomp_game_thread_name(rdram: *mut u8, t: i32, out: *mut c_char, capacity: usize) -> usize;
+}
 
-impl Host for CxxHost {
-    fn this_thread(&self) -> Ptr {
-        // SAFETY: reads a thread-local.
-        unsafe { recomp_this_thread() }
+/// librecomp, as the game threads see it.
+pub struct CxxPlatform;
+
+impl Platform for CxxPlatform {
+    fn run_thread_function(&self, mem: &GuestMemory, entry: Ptr, sp: Ptr, arg: Ptr) {
+        // SAFETY: librecomp looks up and runs the recompiled function at `entry` on the guest
+        // RDRAM. It may unwind (the thread ending itself).
+        unsafe { recomp_run_thread_function(mem.as_ptr(), entry, sp, arg) }
     }
 
-    fn is_game_thread(&self) -> bool {
-        // SAFETY: reads a thread-local.
-        unsafe { recomp_is_game_thread() }
+    fn game_thread_name(&self, mem: &GuestMemory, t: Ptr) -> String {
+        let mut name = vec![0u8; 64];
+        // SAFETY: copies at most `name.len()` bytes and returns the full length.
+        let len = unsafe {
+            recomp_game_thread_name(mem.as_ptr(), t, name.as_mut_ptr().cast(), name.len())
+        };
+        name.truncate(len.min(64));
+        String::from_utf8_lossy(&name).into_owned()
     }
 
-    fn run_next_thread_and_wait(&self, mem: &GuestMemory) {
-        // SAFETY: the C++ takes the guest RDRAM; it may unwind (thread_terminated).
-        unsafe { recomp_run_next_thread_and_wait(mem.as_ptr()) }
-    }
-
-    fn resume_thread_and_wait(&self, mem: &GuestMemory, t: Ptr) {
-        // SAFETY: as above, with a guest OSThread pointer.
-        unsafe { recomp_resume_thread_and_wait(mem.as_ptr(), t) }
+    fn exited(&self) -> bool {
+        super::exited()
     }
 }
 
 /// The game's scheduler.
-pub static SCHEDULER: Scheduler<CxxHost> = Scheduler::new(CxxHost);
+pub static SCHEDULER: Scheduler<Threads<CxxPlatform>> = Scheduler::new(Threads::new(CxxPlatform));
 
 #[unsafe(no_mangle)]
 pub extern "C" fn osCreateMesgQueue(rdram: *mut u8, mq: i32, msg: i32, count: i32) {
@@ -126,4 +128,91 @@ pub extern "C" fn recomp_rs_schedule_running_thread(rdram: *mut u8, t: i32) {
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn recomp_rs_check_running_queue(rdram: *mut u8) {
     SCHEDULER.check_running_queue(memory_at(rdram));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn osCreateThread(
+    rdram: *mut u8,
+    t: i32,
+    id: i32,
+    entry: i32,
+    arg: i32,
+    sp: i32,
+    pri: i32,
+) {
+    SCHEDULER.create_thread(*memory_at(rdram), t, id, entry, arg, sp, pri);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn osStartThread(rdram: *mut u8, t: i32) {
+    SCHEDULER.start_thread(memory_at(rdram), t);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn osStopThread(rdram: *mut u8, t: i32) {
+    SCHEDULER.stop_thread(memory_at(rdram), t);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn osDestroyThread(rdram: *mut u8, t: i32) {
+    SCHEDULER.destroy_thread(memory_at(rdram), t);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn osSetThreadPri(rdram: *mut u8, t: i32, pri: i32) {
+    SCHEDULER.set_thread_pri(memory_at(rdram), t, pri);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn osGetThreadPri(rdram: *mut u8, t: i32) -> i32 {
+    SCHEDULER.get_thread_pri(memory_at(rdram), t)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn osGetThreadId(rdram: *mut u8, t: i32) -> i32 {
+    SCHEDULER.get_thread_id(memory_at(rdram), t)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn recomp_rs_set_main_thread() {
+    SCHEDULER.set_main_thread();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn recomp_rs_is_game_thread() -> bool {
+    SCHEDULER.host().is_game_thread()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn recomp_rs_this_thread() -> i32 {
+    SCHEDULER.host().this_thread()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn recomp_rs_init_thread_cleanup() {
+    SCHEDULER.init_thread_cleanup();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn recomp_rs_join_thread_cleaner_thread() {
+    SCHEDULER.join_thread_cleaner_thread();
+}
+
+/// Runs the game's entry point on the main thread (librecomp's `wait_for_game_started`),
+/// where the game may end the thread.
+///
+/// # Safety
+///
+/// `ctx` is the main thread's context and `entrypoint` a recompiled function.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn recomp_rs_run_entrypoint(
+    rdram: *mut u8,
+    ctx: *mut RecompContext,
+    entrypoint: RecompFunc,
+) {
+    // SAFETY: from the caller.
+    let (mem, ctx) = unsafe { recomp_abi::export::enter(rdram, ctx) };
+    // SAFETY: from the caller.
+    let entrypoint = unsafe { GameFn::new(entrypoint) };
+    run_entrypoint(|| entrypoint.call(mem, ctx));
 }

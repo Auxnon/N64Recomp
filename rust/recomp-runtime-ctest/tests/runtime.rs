@@ -8,7 +8,7 @@ use recomp_abi::{GuestMemory, RecompContext, install_guest_memory, reg};
 use recomp_runtime::{math, print, stubs};
 use recomp_runtime_ctest::*;
 
-type RustFn = extern "C" fn(*mut u8, *mut RecompContext);
+type RustFn = extern "C-unwind" fn(*mut u8, *mut RecompContext);
 
 struct Rng(u64);
 impl Rng {

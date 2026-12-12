@@ -12,6 +12,7 @@
 //! The behavior is the C++'s, bugs included; see [`Scheduler::thread_queue_remove`].
 
 mod mesg;
+pub mod threads;
 
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -59,16 +60,16 @@ pub fn field(ptr: Ptr, field: i64) -> Gpr {
 }
 
 /// What the scheduler needs from whoever owns the host threads.
-pub trait Host {
+pub trait Host: Sized {
     /// The running game thread's `OSThread` (`ultramodern::this_thread`); null on the main
     /// thread before any game thread starts.
     fn this_thread(&self) -> Ptr;
     /// Whether the calling host thread is a game thread.
     fn is_game_thread(&self) -> bool;
     /// Pops the running queue, starts that thread and pauses this one until it's resumed.
-    fn run_next_thread_and_wait(&self, mem: &GuestMemory);
+    fn run_next_thread_and_wait(&self, sched: &Scheduler<Self>, mem: &GuestMemory);
     /// Resumes `t` and pauses this thread until it's resumed.
-    fn resume_thread_and_wait(&self, mem: &GuestMemory, t: Ptr);
+    fn resume_thread_and_wait(&self, sched: &Scheduler<Self>, mem: &GuestMemory, t: Ptr);
 }
 
 /// Where a thread queue keeps a link: the running queue's head, or a guest word (a queue's
@@ -192,7 +193,7 @@ impl<H: Host> Scheduler<H> {
         let this = self.host.this_thread();
         self.thread_queue_insert(mem, RUNNING_QUEUE, this);
         set_state(mem, this, ThreadState::Queued);
-        self.host.resume_thread_and_wait(mem, to);
+        self.host.resume_thread_and_wait(self, mem, to);
     }
 
     /// Hands over to the first queued thread if it has a higher priority than this one.

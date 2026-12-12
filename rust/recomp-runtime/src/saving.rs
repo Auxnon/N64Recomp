@@ -9,66 +9,18 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use recomp_abi::GuestMemory;
 
+use crate::sync::{Semaphore, lock};
+
 /// How long the saving thread waits for another write before saving.
 const COALESCE_WAIT: Duration = Duration::from_micros(10_000);
 /// The most writes that coalesce into one save.
 const MAX_COALESCED: u32 = 128;
-
-/// A counting semaphore (moodycamel's `LightweightSemaphore`, as the C++ uses it).
-#[derive(Default)]
-struct Semaphore {
-    count: Mutex<u64>,
-    available: Condvar,
-}
-
-impl Semaphore {
-    fn signal(&self) {
-        *lock(&self.count) += 1;
-        self.available.notify_one();
-    }
-
-    /// Takes one count, waiting up to `timeout`. Returns whether it got one.
-    fn wait_timeout(&self, timeout: Duration) -> bool {
-        let count = lock(&self.count);
-        let (mut count, _) = self
-            .available
-            .wait_timeout_while(count, timeout, |count| *count == 0)
-            .unwrap_or_else(|e| e.into_inner());
-        if *count == 0 {
-            return false;
-        }
-        *count -= 1;
-        true
-    }
-
-    fn wait(&self) {
-        let count = lock(&self.count);
-        let mut count = self
-            .available
-            .wait_while(count, |count| *count == 0)
-            .unwrap_or_else(|e| e.into_inner());
-        *count -= 1;
-    }
-
-    fn try_wait(&self) -> bool {
-        let mut count = lock(&self.count);
-        if *count == 0 {
-            return false;
-        }
-        *count -= 1;
-        true
-    }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// What the saving thread asks of its host: whether the game is exiting, and how to report a
 /// failed save.

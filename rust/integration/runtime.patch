@@ -236,7 +236,7 @@ index 944e9fe..d2017a4 100644
 +
 +#endif
 diff --git a/librecomp/src/recomp.cpp b/librecomp/src/recomp.cpp
-index 8a03dbd..368d2d7 100644
+index 8a03dbd..ec3a1fa 100644
 --- a/librecomp/src/recomp.cpp
 +++ b/librecomp/src/recomp.cpp
 @@ -398,9 +398,14 @@ recomp::RomValidationError recomp::select_rom(const std::filesystem::path& rom_p
@@ -254,7 +254,40 @@ index 8a03dbd..368d2d7 100644
  
  enum class StatusReg {
      FR = 0x04000000,
-@@ -722,6 +727,34 @@ bool recomp::flashram_allowed() {
+@@ -478,6 +483,15 @@ void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t ar
+     func(rdram, &ctx);
+ }
+ 
++#ifdef RECOMP_RUST_RUNTIME
++// For recomp-runtime's game threads (n64recomp/rust/recomp-runtime/src/cxx/sched.rs).
++extern "C" void recomp_run_thread_function(uint8_t* rdram, int32_t entry, int32_t sp, int32_t arg) {
++    run_thread_function(rdram, (int64_t)entry, (int64_t)sp, (int64_t)arg);
++}
++
++extern "C" void recomp_rs_run_entrypoint(uint8_t* rdram, recomp_context* ctx, recomp_func_t* entrypoint);
++#endif
++
+ void init(uint8_t* rdram, recomp_context* ctx, gpr entrypoint) {
+     // Initialize the overlays
+     recomp::overlays::init_overlays();
+@@ -683,11 +697,16 @@ bool wait_for_game_started(uint8_t* rdram, recomp_context* context) {
+                 save_type = game_entry.save_type;
+                 ultramodern::init_saving(rdram);
+ 
++#ifdef RECOMP_RUST_RUNTIME
++                // Game threads end by unwinding a Rust panic, which this catches.
++                recomp_rs_run_entrypoint(rdram, context, game_entry.entrypoint);
++#else
+                 try {
+                     game_entry.entrypoint(rdram, context);
+                 } catch (ultramodern::thread_terminated& terminated) {
+ 
+                 }
++#endif
+             }
+             return true;
+ 
+@@ -722,6 +741,34 @@ bool recomp::flashram_allowed() {
          save_type == SaveType::AllowAll;
  }
  
@@ -289,7 +322,7 @@ index 8a03dbd..368d2d7 100644
  void recomp::start(
      const recomp::Version& version,
      ultramodern::renderer::WindowHandle window_handle,
-@@ -798,6 +831,13 @@ void recomp::start(
+@@ -798,6 +845,13 @@ void recomp::start(
          return;
      }
  
@@ -442,33 +475,91 @@ index f9c0fa1..bb78384 100644
 +
 +#endif
 diff --git a/ultramodern/src/threads.cpp b/ultramodern/src/threads.cpp
-index 812c556..9f40d2b 100644
+index 812c556..5eb5490 100644
 --- a/ultramodern/src/threads.cpp
 +++ b/ultramodern/src/threads.cpp
-@@ -337,6 +337,26 @@ PTR(OSThread) ultramodern::this_thread() {
-     return thread_self;
+@@ -2,6 +2,7 @@
+ #include <thread>
+ #include <cassert>
+ #include <string>
++#include <cstring>
+ 
+ #include "ultramodern/ultra64.h"
+ #include "ultramodern/ultramodern.hpp"
+@@ -27,8 +28,40 @@ std::string ultramodern::threads::get_game_thread_name(const OSThread* t) {
+     return threads_callbacks.get_game_thread_name(t);
  }
  
 +#ifdef RECOMP_RUST_RUNTIME
-+// The host threads behind recomp-runtime's scheduler (n64recomp/rust/recomp-runtime/src/cxx/sched.rs).
-+// The waits can throw ultramodern::thread_terminated through the Rust callers, which allow it.
-+extern "C" int32_t recomp_this_thread() {
-+    return thread_self;
-+}
-+
-+extern "C" bool recomp_is_game_thread() {
-+    return ::is_game_thread;
-+}
-+
-+extern "C" void recomp_run_next_thread_and_wait(uint8_t* rdram) {
-+    ultramodern::run_next_thread_and_wait(PASS_RDRAM1);
-+}
-+
-+extern "C" void recomp_resume_thread_and_wait(uint8_t* rdram, int32_t t) {
-+    ultramodern::resume_thread_and_wait(PASS_RDRAM TO_PTR(OSThread, t));
++// For recomp-runtime's game threads (n64recomp/rust/recomp-runtime/src/cxx/sched.rs): copies up
++// to `capacity` bytes of the thread's name and returns its full length.
++extern "C" size_t recomp_game_thread_name(uint8_t* rdram, PTR(OSThread) t, char* out, size_t capacity) {
++    std::string name = ultramodern::threads::get_game_thread_name(TO_PTR(OSThread, t));
++    size_t n = name.size() < capacity ? name.size() : capacity;
++    memcpy(out, name.data(), n);
++    return name.size();
 +}
 +#endif
 +
- static std::thread thread_cleaner_thread;
- static moodycamel::BlockingConcurrentQueue<UltraThreadContext*> deleted_threads{};
- extern std::atomic_bool exited;
+ extern "C" void bootproc();
+ 
++#ifdef RECOMP_RUST_RUNTIME
++// Game threads are implemented in Rust (n64recomp/rust/recomp-runtime/src/sched/threads.rs),
++// which exports osCreateThread, osStartThread, osStopThread, osDestroyThread, osSetThreadPri,
++// osGetThreadPri and osGetThreadId; these forward to it.
++extern "C" {
++    void recomp_rs_set_main_thread();
++    bool recomp_rs_is_game_thread();
++    int32_t recomp_rs_this_thread();
++    void recomp_rs_init_thread_cleanup();
++    void recomp_rs_join_thread_cleaner_thread();
++}
++
++void ultramodern::set_main_thread() {
++    recomp_rs_set_main_thread();
++}
++
++bool ultramodern::is_game_thread() {
++    return recomp_rs_is_game_thread();
++}
++
++#else
+ thread_local bool is_main_thread = false;
+ // Whether this thread is part of the game (i.e. the start thread or one spawned by osCreateThread)
+ thread_local bool is_game_thread = false;
+@@ -57,6 +90,8 @@ void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t ar
+ #define run_thread_function(func, sp, arg) func(arg)
+ #endif
+ 
++#endif
++
+ #if defined(_WIN32)
+ void ultramodern::set_native_thread_name(const std::string& name) {
+     std::wstring wname{name.begin(), name.end()};
+@@ -146,6 +181,20 @@ void ultramodern::set_native_thread_name(const std::string& name) {
+ void ultramodern::set_native_thread_priority(ThreadPriority pri) {}
+ #endif
+ 
++#ifdef RECOMP_RUST_RUNTIME
++PTR(OSThread) ultramodern::this_thread() {
++    return recomp_rs_this_thread();
++}
++
++void ultramodern::init_thread_cleanup() {
++    recomp_rs_init_thread_cleanup();
++}
++
++void ultramodern::join_thread_cleaner_thread() {
++    recomp_rs_join_thread_cleaner_thread();
++}
++
++#else
+ void wait_for_resumed(RDRAM_ARG UltraThreadContext* thread_context) {
+     thread_context->running.wait();
+     // If this thread's context was replaced by another thread or deleted, destroy it again from its own context.
+@@ -365,3 +414,5 @@ void ultramodern::cleanup_thread(UltraThreadContext *cur_context) {
+ void ultramodern::join_thread_cleaner_thread() {
+     thread_cleaner_thread.join();
+ }
++
++#endif

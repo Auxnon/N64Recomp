@@ -143,7 +143,7 @@ impl<H: Host> Scheduler<H> {
             while is_full(mem, mq) {
                 let this = self.host.this_thread();
                 self.thread_queue_insert(mem, field(mq, queue::BLOCKED_ON_SEND) as Ptr, this);
-                self.host.run_next_thread_and_wait(mem);
+                self.host.run_next_thread_and_wait(self, mem);
             }
         }
 
@@ -178,7 +178,7 @@ impl<H: Host> Scheduler<H> {
             while is_empty(mem, mq) {
                 let this = self.host.this_thread();
                 self.thread_queue_insert(mem, field(mq, queue::BLOCKED_ON_RECV) as Ptr, this);
-                self.host.run_next_thread_and_wait(mem);
+                self.host.run_next_thread_and_wait(self, mem);
             }
         }
 

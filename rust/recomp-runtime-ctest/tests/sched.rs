@@ -14,7 +14,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use recomp_abi::GuestMemory;
@@ -227,32 +227,10 @@ fn pause(imp: &(impl Impl + ?Sized), kind: char, arg: Ptr) {
 struct TestHost {
     script: Rc<Script>,
     words: &'static [AtomicU32],
-    scheduler: Weak<Scheduler<TestHost>>,
 }
 
-struct RustImpl {
-    scheduler: Rc<Scheduler<TestHost>>,
-}
-
-impl RustImpl {
-    fn new(words: &'static [AtomicU32], script: Rc<Script>) -> Self {
-        let scheduler = Rc::new_cyclic(|weak| {
-            Scheduler::new(TestHost {
-                script,
-                words,
-                scheduler: weak.clone(),
-            })
-        });
-        Self { scheduler }
-    }
-}
-
-impl TestHost {
-    fn imp(&self) -> RustImpl {
-        RustImpl {
-            scheduler: self.scheduler.upgrade().expect("scheduler alive"),
-        }
-    }
+struct RustImpl<'s> {
+    scheduler: &'s Scheduler<TestHost>,
 }
 
 impl Host for TestHost {
@@ -262,15 +240,15 @@ impl Host for TestHost {
     fn is_game_thread(&self) -> bool {
         !self.script.host_thread.get()
     }
-    fn run_next_thread_and_wait(&self, _mem: &GuestMemory) {
-        pause(&self.imp(), 'n', 0);
+    fn run_next_thread_and_wait(&self, scheduler: &Scheduler<Self>, _mem: &GuestMemory) {
+        pause(&RustImpl { scheduler }, 'n', 0);
     }
-    fn resume_thread_and_wait(&self, _mem: &GuestMemory, t: Ptr) {
-        pause(&self.imp(), 'r', t);
+    fn resume_thread_and_wait(&self, scheduler: &Scheduler<Self>, _mem: &GuestMemory, t: Ptr) {
+        pause(&RustImpl { scheduler }, 'r', t);
     }
 }
 
-impl Impl for RustImpl {
+impl Impl for RustImpl<'_> {
     fn script(&self) -> &Script {
         &self.scheduler.host().script
     }
@@ -281,7 +259,7 @@ impl Impl for RustImpl {
         self.scheduler.running_queue_head()
     }
     fn call(&self, op: Op) -> i64 {
-        let s = &*self.scheduler;
+        let s = self.scheduler;
         let mem = &self.mem();
         match op {
             Op::Create { mq, msg, count } => {
@@ -681,7 +659,7 @@ fn snapshot(words: &[AtomicU32]) -> Vec<u32> {
     words.iter().map(|w| w.load(Ordering::Relaxed)).collect()
 }
 
-fn compare(step: usize, op: Op, rust: &RustImpl, cpp: &CppImpl, results: (i64, i64)) {
+fn compare(step: usize, op: Op, rust: &RustImpl<'_>, cpp: &CppImpl, results: (i64, i64)) {
     let context = || format!("step {step}: {op:?}");
     assert_eq!(results.0, results.1, "{}: result", context());
     assert_eq!(
@@ -728,7 +706,13 @@ fn setup(imp: &impl Impl, rng: &mut Rng) {
 /// Runs one script; returns how often threads paused to run another (`'n'`) and to resume one
 /// (`'r'`).
 fn run_seed(seed: u64, steps: usize) -> (usize, usize) {
-    let rust = RustImpl::new(words(), Rc::default());
+    let scheduler = Scheduler::new(TestHost {
+        script: Rc::default(),
+        words: words(),
+    });
+    let rust = RustImpl {
+        scheduler: &scheduler,
+    };
     let cpp = Rc::new(CppImpl {
         script: Rc::default(),
         words: words(),

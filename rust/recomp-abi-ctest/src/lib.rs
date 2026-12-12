@@ -26,6 +26,9 @@ unsafe extern "C" {
     pub fn ctest_swr(rdram: *mut u8, addr: Gpr, v: Gpr);
     pub fn ctest_sdl(rdram: *mut u8, addr: Gpr, v: Gpr);
     pub fn ctest_sdr(rdram: *mut u8, addr: Gpr, v: Gpr);
+}
 
+unsafe extern "C-unwind" {
+    /// "Recompiled" C that calls a Rust export (`test_double_recomp`).
     pub fn ctest_game_func(rdram: *mut u8, ctx: *mut RecompContext);
 }

@@ -9,7 +9,10 @@ use std::sync::OnceLock;
 use crate::{GuestMemory, RecompContext};
 
 /// The signature of every recompiled function (`recomp_func_t` in `recomp.h`).
-pub type RecompFunc = unsafe extern "C" fn(rdram: *mut u8, ctx: *mut RecompContext);
+///
+/// `C-unwind`: ending a game thread unwinds through recompiled code (see
+/// [`recomp_export!`](crate::recomp_export)). The calling convention is plain C.
+pub type RecompFunc = unsafe extern "C-unwind" fn(rdram: *mut u8, ctx: *mut RecompContext);
 
 static GUEST_MEMORY: OnceLock<GuestMemory<'static>> = OnceLock::new();
 
@@ -104,8 +107,9 @@ pub unsafe fn enter<'a>(
 /// }
 /// ```
 ///
-/// Each function becomes `extern "C" fn name(uint8_t* rdram, recomp_context* ctx)` with an
-/// unmangled symbol. The generated item allows `unsafe_code` for the symbol attribute and
+/// Each function becomes `extern "C-unwind" fn name(uint8_t* rdram, recomp_context* ctx)`
+/// with an unmangled symbol. `C-unwind` because a runtime function can end the calling game
+/// thread (by unwinding to the thread's entry, through recompiled code). The generated item allows `unsafe_code` for the symbol attribute and
 /// the pointer conversion, so crates using this can still `#![deny(unsafe_code)]`.
 #[macro_export]
 macro_rules! recomp_export {
@@ -116,7 +120,7 @@ macro_rules! recomp_export {
         $(#[$attr])*
         #[allow(unsafe_code, non_snake_case, clippy::not_unsafe_ptr_arg_deref)]
         #[unsafe(no_mangle)]
-        pub extern "C" fn $name(rdram: *mut u8, ctx: *mut $crate::RecompContext) {
+        pub extern "C-unwind" fn $name(rdram: *mut u8, ctx: *mut $crate::RecompContext) {
             fn body($mem: &$crate::GuestMemory<'static>, $ctx: &mut $crate::RecompContext) $body
             // SAFETY: called from recompiled code, which passes its own thread's context.
             let (memory, context) = unsafe { $crate::export::enter(rdram, ctx) };

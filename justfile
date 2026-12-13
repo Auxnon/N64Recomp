@@ -62,7 +62,8 @@ clone:
         git -C "{{zelda}}" checkout --quiet "{{zelda_rev}}"
     fi
     cd "{{zelda}}"
-    git submodule update --init --recursive
+    # (Only once: updating again would undo the fmt checkout below and rebuild it.)
+    [ -e lib/N64ModernRuntime/N64Recomp/lib/fmt/.git ] || git submodule update --init --recursive
     apply() {  # apply <repo dir> <patch>, unless it is already applied
         if git -C "$1" apply --reverse --check "$2" 2>/dev/null; then
             echo "already applied: $(basename "$2") in $1"

@@ -3,6 +3,20 @@
 These are the steps used to build Zelda64Recomp (`b65c482`, Majora's Mask US) against
 `rust/recomp-runtime`. The checkout is expected next to this repo, at `../Zelda64Recomp`.
 
+The `justfile` at the repo root does all of it, from a fresh clone and a retail ROM
+(`.z64`, `.v64` or `.n64`, SHA-1 `d6133ace…`):
+
+```sh
+just mm /path/to/majoras-mask-us.z64   # deps check, recompilers, clone + patch, decompress, generate, build
+just run                               # RT64; pick the retail ROM when asked
+just run-fast3d                        # fast3d (run `just run` once first)
+```
+
+`just --list` shows the single steps; `just zelda=/other/dir …` moves the game checkout.
+`decompress_mm.py` does step 3 of Zelda64Recomp's `BUILDING.md` with only the Python
+standard library. With the game checkout elsewhere, pass this repo's path to CMake as
+`-DN64RECOMP_RUST_PORT_DIR=…` (the default is `../n64recomp`).
+
 1. Clone and generate code as in Zelda64Recomp's `BUILDING.md`, using `N64Recomp` and
    `RSPRecomp` built from this repo.
 2. Apply the patches:

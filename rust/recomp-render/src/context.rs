@@ -81,18 +81,27 @@ impl MicrocodeCache {
     }
 }
 
-/// Picks the swapchain format: a non-sRGB format if offered, else an sRGB one viewed as
-/// linear, so colors aren't gamma-encoded twice (fast3d's `pick_surface_format`).
+/// Picks the swapchain format: 8-bit BGRA or RGBA, linear if offered, else sRGB viewed as
+/// linear, so colors aren't gamma-encoded twice (fast3d's `pick_surface_format`). Other
+/// formats are a last resort, and only ones the device can render to without extra
+/// features: RADV offers `Rgba16Unorm` (which needs `TEXTURE_FORMAT_16BIT_NORM`) ahead of
+/// the 8-bit ones.
 fn surface_formats(
     available: &[wgpu::TextureFormat],
 ) -> (wgpu::TextureFormat, Vec<wgpu::TextureFormat>) {
-    if let Some(&format) = available.iter().find(|f| !f.is_srgb()) {
+    use wgpu::TextureFormat::*;
+    let offered = |f: &wgpu::TextureFormat| available.contains(f);
+    if let Some(&format) = [Bgra8Unorm, Rgba8Unorm].iter().find(|f| offered(f)) {
         return (format, Vec::new());
     }
-    let format = available
-        .first()
-        .copied()
-        .unwrap_or(wgpu::TextureFormat::Bgra8Unorm);
+    if let Some(&format) = [Bgra8UnormSrgb, Rgba8UnormSrgb].iter().find(|f| offered(f)) {
+        return (format, vec![format.remove_srgb_suffix()]);
+    }
+    let plain = |f: &&wgpu::TextureFormat| f.required_features().is_empty();
+    if let Some(&format) = available.iter().filter(plain).find(|f| !f.is_srgb()) {
+        return (format, Vec::new());
+    }
+    let format = available.iter().find(plain).copied().unwrap_or(Bgra8Unorm);
     (format, vec![format.remove_srgb_suffix()])
 }
 
@@ -300,6 +309,19 @@ mod tests {
         assert_eq!(
             surface_formats(&[Rgba8UnormSrgb]),
             (Rgba8UnormSrgb, vec![Rgba8Unorm])
+        );
+        // RADV on Renoir lists a 16-bit normalized format first; it needs a device feature.
+        assert_eq!(
+            surface_formats(&[Rgba16Unorm, Rgb10a2Unorm, Bgra8UnormSrgb, Bgra8Unorm]),
+            (Bgra8Unorm, vec![])
+        );
+        assert_eq!(
+            surface_formats(&[Rgba16Unorm, Bgra8UnormSrgb]),
+            (Bgra8UnormSrgb, vec![Bgra8Unorm])
+        );
+        assert_eq!(
+            surface_formats(&[Rgba16Unorm, Rgb10a2Unorm]),
+            (Rgb10a2Unorm, vec![])
         );
     }
 

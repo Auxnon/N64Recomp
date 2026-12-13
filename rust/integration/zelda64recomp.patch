@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 1cdda09..9a6d238 100644
+index 1cdda09..78461e6 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -63,6 +63,14 @@ target_compile_definitions(rmlui_core PRIVATE LUNASVG_BUILD_STATIC)
+@@ -63,6 +63,15 @@ target_compile_definitions(rmlui_core PRIVATE LUNASVG_BUILD_STATIC)
  
  add_subdirectory(${CMAKE_SOURCE_DIR}/lib/N64ModernRuntime)
  
@@ -10,14 +10,15 @@ index 1cdda09..9a6d238 100644
 +# the Rust versions from rust/recomp-runtime.
 +option(RECOMP_RUST_RUNTIME "Link the Rust runtime crate from the n64recomp checkout" OFF)
 +if (RECOMP_RUST_RUNTIME)
-+    include(${CMAKE_SOURCE_DIR}/../n64recomp/rust/integration/RecompRustRuntime.cmake)
++    set(N64RECOMP_RUST_PORT_DIR "${CMAKE_SOURCE_DIR}/../n64recomp" CACHE PATH "The Auxnon/N64Recomp checkout")
++    include(${N64RECOMP_RUST_PORT_DIR}/rust/integration/RecompRustRuntime.cmake)
 +    recomp_link_rust_runtime(librecomp)
 +endif()
 +
  target_include_directories(rt64 PRIVATE ${CMAKE_BINARY_DIR}/rt64/src)
  
  # RecompiledFuncs - Library containing the primary recompiler output
-@@ -336,7 +344,7 @@ if (CMAKE_SYSTEM_NAME MATCHES "Linux")
+@@ -336,7 +345,7 @@ if (CMAKE_SYSTEM_NAME MATCHES "Linux")
      set(THREADS_PREFER_PTHREAD_FLAG TRUE)
      find_package(Threads REQUIRED)
  
@@ -26,7 +27,7 @@ index 1cdda09..9a6d238 100644
  endif()
  
  target_link_libraries(Zelda64Recompiled PRIVATE
-@@ -409,4 +417,9 @@ target_sources(Zelda64Recompiled PRIVATE ${GENERATED_NRM_SOURCES})
+@@ -409,4 +418,9 @@ target_sources(Zelda64Recompiled PRIVATE ${GENERATED_NRM_SOURCES})
  
  target_sources(Zelda64Recompiled PRIVATE ${SOURCES})
  

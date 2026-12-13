@@ -415,6 +415,9 @@ Notes:
     (themselves included) and change priorities, under an idle thread that ends the
     scenario; the log of every call and result, and guest memory, must match. Dropping the
     run-queue check after a priority change fails it at seed 121.
+    Booted by the user on 2026-12-13 (built with the root `justfile` on another machine,
+    RT64): the intro and cutscenes play normally. Gameplay, the pause menu and saving are
+    still to be checked.
     Next: the timer (`timer.cpp`) and the VI/event thread (`events.cpp`).
 - At the end, switch the build so Cargo hosts it (see Layout).
 

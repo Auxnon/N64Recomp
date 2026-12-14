@@ -93,6 +93,11 @@ What to expect:
 - **No menus.** Zelda64Recomp draws its launcher and settings with RmlUi through RT64's
   render hooks, which fast3d doesn't have. With fast3d the game starts on the first screen update, using
   the ROM chosen earlier from the RT64 launcher, so run the RT64 build once first.
+- **Debug warp without the menu.** Press F9 to apply `RECOMP_WARP="<scene>/<entrance>"`
+  and `RECOMP_WARP_TIME="<day>:<hh>:<mm>"`. The names are the debug menu's, from the game's
+  `src/game/scene_table.cpp`, and an entrance can also be given by number. A wrong name prints
+  the choices, prefixed `[warp]`. Example:
+  `RECOMP_WARP="South Clock Town/From Clock Tower" RECOMP_WARP_TIME=1:06:00 just run-fast3d`.
 - **Output on stderr**, prefixed `[fast3d]`:
   - the adapter and each microcode the game loads;
   - the first three diagnostics of each kind, then a count of every kind every 600 frames

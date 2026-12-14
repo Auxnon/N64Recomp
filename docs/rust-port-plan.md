@@ -422,8 +422,8 @@ Notes:
     run-queue check after a priority change fails it at seed 121.
     Booted by the user on 2026-12-13 (built with the root `justfile` on another machine,
     RT64): the intro, cutscenes and early gameplay are normal, on RT64 and on fast3d
-    (fast3d's own drawing gaps are listed under phase 3). Loading a save is still to be
-    checked.
+    (fast3d's own drawing gaps are listed under phase 3). A save converted from an
+    emulator's `.fla` (32-bit words byte-swapped, padded to 128 KiB) loads correctly.
     Next: the timer (`timer.cpp`) and the VI/event thread (`events.cpp`).
 - At the end, switch the build so Cargo hosts it (see Layout).
 

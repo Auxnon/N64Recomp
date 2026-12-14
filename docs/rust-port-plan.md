@@ -439,7 +439,23 @@ Notes:
     their order, return values and guest memory (bar timestamps) must match. Not reloading a
     repeating timer, or ignoring the interval when the countdown is 0, fails it. Stable over
     15 release runs.
-    Next: the VI/event thread (`events.cpp`).
+  - Step 4d (2026-12-14): the VI half of `events.cpp` is in
+    `recomp-runtime/src/sched/events.rs`: the two VI states, `osViSetMode`, `osViSwapBuffer`,
+    `osViSetEvent`, `osViSetSpecialFeatures`, `osViBlack`, `osViRepeatLine`, the framebuffer
+    getters, `osSetEventMesg`, the SP/DP/SI completion messages, `total_vis` and the VI
+    thread itself. The graphics and RSP task threads stay in C++, since they drive the
+    renderer through `RendererContext`; the Rust VI thread queues their screen updates through
+    `recomp_events_screen_update`. A mode never set reads as zeros where the C++ would read
+    through a null pointer (the dummy mode is always set first in practice).
+    `recomp-runtime-ctest`'s `events` test runs both VI threads on a clock the test owns,
+    stepping them one VI at a time (sometimes several VIs at once) for 4000 VIs, with random
+    `osVi*`, event and completion calls, edits to the game's modes, the game starting partway
+    and speed changes between VIs: every message, screen update, VI count and wake time must
+    match the verbatim `events.cpp`. Its copy gets the test clock through a stand-in
+    `std::chrono::high_resolution_clock` declared inside its namespace. Breaking `osViBlack`,
+    the retrace count or the dither filter's antialias bits fails it within 50 VIs.
+    That completes the scheduler core (step 4) apart from the graphics and RSP task threads,
+    which move with the renderer interface.
 - At the end, switch the build so Cargo hosts it (see Layout).
 
 ### Phase 6 (optional): generating Rust instead of C

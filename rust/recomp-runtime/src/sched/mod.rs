@@ -12,6 +12,7 @@
 //! The behavior is the C++'s, bugs included; see [`Scheduler::thread_queue_remove`].
 
 mod mesg;
+pub mod events;
 pub mod threads;
 pub mod timer;
 

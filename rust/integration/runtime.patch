@@ -356,6 +356,131 @@ index 9dd263b..c719b08 100644
  }
  
 +#endif
+diff --git a/ultramodern/src/events.cpp b/ultramodern/src/events.cpp
+index 46f63f1..c143fef 100644
+--- a/ultramodern/src/events.cpp
++++ b/ultramodern/src/events.cpp
+@@ -136,6 +136,34 @@ ultramodern::renderer::ViRegs* ultramodern::renderer::get_vi_regs() {
+     return &events_context.vi.update_screen_regs;
+ }
+ 
++#ifdef RECOMP_RUST_RUNTIME
++// The VI state, the VI thread and the osVi* and osSetEventMesg functions are in recomp-runtime
++// (rust/recomp-runtime/src/sched/events.rs), which exports the libultra functions and
++// total_vis itself. Its VI thread queues screen updates through these.
++extern "C" void recomp_rs_start_vi_thread(uint8_t* rdram);
++extern "C" void recomp_rs_join_vi_thread();
++extern "C" void recomp_rs_sp_complete();
++extern "C" void recomp_rs_dp_complete();
++extern "C" void recomp_rs_send_si_message(uint8_t* rdram);
++
++extern std::atomic_bool exited;
++extern moodycamel::LightweightSemaphore graphics_shutdown_ready;
++
++extern "C" void recomp_events_screen_update(const ultramodern::renderer::ViRegs* regs) {
++    events_context.action_queue.enqueue(ScreenUpdateAction{ *regs });
++}
++
++extern "C" void recomp_events_vi_callback() {
++    if (events_callbacks.vi_callback != nullptr) {
++        events_callbacks.vi_callback();
++    }
++}
++
++extern "C" bool recomp_is_game_started() {
++    return ultramodern::is_game_started();
++}
++
++#else
+ extern "C" void osSetEventMesg(RDRAM_ARG OSEvent event_id, PTR(OSMesgQueue) mq_, OSMesg msg) {
+     std::lock_guard lock{ events_context.message_mutex };
+ 
+@@ -250,6 +278,18 @@ void vi_thread_func() {
+     }
+ }
+ 
++#endif
++
++#ifdef RECOMP_RUST_RUNTIME
++void sp_complete() {
++    recomp_rs_sp_complete();
++}
++
++void dp_complete() {
++    recomp_rs_dp_complete();
++}
++
++#else
+ void sp_complete() {
+     uint8_t* rdram = events_context.rdram;
+     std::lock_guard lock{ events_context.message_mutex };
+@@ -262,6 +302,8 @@ void dp_complete() {
+     osSendMesg(PASS_RDRAM events_context.dp.mq, events_context.dp.msg, OS_MESG_NOBLOCK);
+ }
+ 
++#endif
++
+ void task_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_ready) {
+     ultramodern::set_native_thread_name("SP Task Thread");
+     ultramodern::set_native_thread_priority(ultramodern::ThreadPriority::Normal);
+@@ -392,6 +434,8 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
+     renderer_context->shutdown();
+ }
+ 
++#ifdef RECOMP_RUST_RUNTIME
++#else
+ #define VI_CTRL_TYPE_16             0x00002
+ #define VI_CTRL_TYPE_32             0x00003
+ #define VI_CTRL_GAMMA_DITHER_ON     0x00004
+@@ -546,6 +590,8 @@ extern "C" PTR(void) osViGetCurrentFramebuffer() {
+     return events_context.vi.get_cur_state()->framebuffer;
+ }
+ 
++#endif
++
+ void ultramodern::submit_rsp_task(RDRAM_ARG PTR(OSTask) task_) {
+     OSTask* task = TO_PTR(OSTask, task_);
+ 
+@@ -559,10 +605,18 @@ void ultramodern::submit_rsp_task(RDRAM_ARG PTR(OSTask) task_) {
+     }
+ }
+ 
++#ifdef RECOMP_RUST_RUNTIME
++void ultramodern::send_si_message(RDRAM_ARG1) {
++    recomp_rs_send_si_message(PASS_RDRAM1);
++}
++
++#else
+ void ultramodern::send_si_message(RDRAM_ARG1) {
+     osSendMesg(PASS_RDRAM events_context.si.mq, events_context.si.msg, OS_MESG_NOBLOCK);
+ }
+ 
++#endif
++
+ void ultramodern::init_events(RDRAM_ARG ultramodern::renderer::WindowHandle window_handle) {
+     moodycamel::LightweightSemaphore gfx_thread_ready;
+     moodycamel::LightweightSemaphore task_thread_ready;
+@@ -603,12 +657,20 @@ void ultramodern::init_events(RDRAM_ARG ultramodern::renderer::WindowHandle wind
+         throw std::runtime_error("Failed to initialize the renderer");
+     }
+ 
++#ifdef RECOMP_RUST_RUNTIME
++    recomp_rs_start_vi_thread(rdram);
++#else
+     events_context.vi.thread = std::thread{ vi_thread_func };
++#endif
+ }
+ 
+ void ultramodern::join_event_threads() {
+     events_context.sp.gfx_thread.join();
++#ifdef RECOMP_RUST_RUNTIME
++    recomp_rs_join_vi_thread();
++#else
+     events_context.vi.thread.join();
++#endif
+ 
+     // Send a null RSP task to indicate that the RSP task thread should exit.
+     events_context.sp_task_queue.enqueue(nullptr);
 diff --git a/ultramodern/src/mesgqueue.cpp b/ultramodern/src/mesgqueue.cpp
 index 6f38e02..4fc8ab9 100644
 --- a/ultramodern/src/mesgqueue.cpp

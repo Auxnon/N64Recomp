@@ -15,6 +15,8 @@ use recomp_abi::GuestMemory;
 use crate::saving;
 
 #[cfg(feature = "scheduler")]
+pub mod events;
+#[cfg(feature = "scheduler")]
 pub mod sched;
 #[cfg(feature = "scheduler")]
 pub mod timer;

@@ -304,6 +304,11 @@ Every phase has an exit check. Don't start the next phase until it passes.
   - `resolution_multiplier` > 1
   - the unwired combiner inputs
 - Every fix comes with an rt64-oracle fixture.
+- Seen in play (MM, fast3d, 2026-12-13; RT64 draws both correctly):
+  - The fall into the hole at the start: the multicolored mask faces in the background are
+    missing and the screen is black.
+  - The sunrise outside the Clock Tower: its texture is drawn wrong.
+  Capture these frames (with the `[fast3d]` diagnostics) before guessing at a cause.
 - Talk to retrofoundry (their Discord) before large features, and keep our local patch stack
   small.
 
@@ -416,8 +421,9 @@ Notes:
     scenario; the log of every call and result, and guest memory, must match. Dropping the
     run-queue check after a priority change fails it at seed 121.
     Booted by the user on 2026-12-13 (built with the root `justfile` on another machine,
-    RT64): the intro and cutscenes play normally. Gameplay, the pause menu and saving are
-    still to be checked.
+    RT64): the intro, cutscenes and early gameplay are normal, on RT64 and on fast3d
+    (fast3d's own drawing gaps are listed under phase 3). Loading a save is still to be
+    checked.
     Next: the timer (`timer.cpp`) and the VI/event thread (`events.cpp`).
 - At the end, switch the build so Cargo hosts it (see Layout).
 

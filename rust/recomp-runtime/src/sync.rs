@@ -1,7 +1,56 @@
 //! Synchronization shared by the runtime's threads.
 
+use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
+
+/// A queue host threads hand work through (moodycamel's `BlockingConcurrentQueue`, as the
+/// C++ uses it: first in, first out, with blocking and timed pops).
+pub struct BlockingQueue<T> {
+    queue: Mutex<VecDeque<T>>,
+    available: Condvar,
+}
+
+impl<T> BlockingQueue<T> {
+    pub const fn new() -> Self {
+        Self {
+            queue: Mutex::new(VecDeque::new()),
+            available: Condvar::new(),
+        }
+    }
+
+    pub fn push(&self, item: T) {
+        lock(&self.queue).push_back(item);
+        self.available.notify_one();
+    }
+
+    pub fn try_pop(&self) -> Option<T> {
+        lock(&self.queue).pop_front()
+    }
+
+    pub fn pop(&self) -> T {
+        let mut queue = self
+            .available
+            .wait_while(lock(&self.queue), |queue| queue.is_empty())
+            .unwrap_or_else(|e| e.into_inner());
+        queue.pop_front().expect("woken with an item")
+    }
+
+    /// Waits up to `timeout` for an item; a zero timeout only looks.
+    pub fn pop_timeout(&self, timeout: Duration) -> Option<T> {
+        let (mut queue, _) = self
+            .available
+            .wait_timeout_while(lock(&self.queue), timeout, |queue| queue.is_empty())
+            .unwrap_or_else(|e| e.into_inner());
+        queue.pop_front()
+    }
+}
+
+impl<T> Default for BlockingQueue<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// A counting semaphore (moodycamel's `LightweightSemaphore`, as the C++ uses it).
 #[derive(Default)]

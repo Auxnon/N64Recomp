@@ -8,6 +8,7 @@ fn main() {
         "c/saving_reference.cpp",
         "c/sched_reference.cpp",
         "c/threads_reference.cpp",
+        "c/timer_reference.cpp",
     ] {
         println!("cargo:rerun-if-changed={file}");
     }
@@ -21,6 +22,7 @@ fn main() {
         .file("c/saving_reference.cpp")
         .file("c/sched_reference.cpp")
         .file("c/threads_reference.cpp")
+        .file("c/timer_reference.cpp")
         .flag_if_supported("-std=c++20")
         // As games build the runtime: release, so `assert` compiles out.
         .define("NDEBUG", None)

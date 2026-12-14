@@ -424,7 +424,22 @@ Notes:
     RT64): the intro, cutscenes and early gameplay are normal, on RT64 and on fast3d
     (fast3d's own drawing gaps are listed under phase 3). A save converted from an
     emulator's `.fla` (32-bit words byte-swapped, padded to 128 KiB) loads correctly.
-    Next: the timer (`timer.cpp`) and the VI/event thread (`events.cpp`).
+  - Step 4c (2026-12-14): the clock and timers (`timer.cpp`) are in
+    `recomp-runtime/src/sched/timer.rs`: `osGetCount`, `osSetCount` (a no-op, as the C++'s
+    assert is in release), `osGetTime`, `osSetTime`, `osSetTimer`, `osStopTimer` and the timer
+    thread, whose messages go through the scheduler's queue from host threads. ultramodern's
+    `init_timers`, `get_speed_multiplier`, `time_since_start` and `get_start` forward to it,
+    so the C++ VI thread and the UI run on the Rust clock. `RECOMP_SPEED=<n>` (1 to 64) speeds
+    the clock and VIs up for testing, in the Rust and (through `runtime.patch`) the C++ timer.
+    The active timers keep the timestamp they were inserted with, where the C++ `std::set`
+    re-reads guest memory and is corrupted if a timer is set again while active.
+    `recomp-runtime-ctest`'s `timer` test compares the tick conversions exactly over 200,000
+    inputs, `osSetTime`/`osGetTime`, and a real-time scenario of six timers (one-shot,
+    repeating, stopped, set again) run beside a verbatim copy of `timer.cpp`: the messages and
+    their order, return values and guest memory (bar timestamps) must match. Not reloading a
+    repeating timer, or ignoring the interval when the countdown is 0, fails it. Stable over
+    15 release runs.
+    Next: the VI/event thread (`events.cpp`).
 - At the end, switch the build so Cargo hosts it (see Layout).
 
 ### Phase 6 (optional): generating Rust instead of C

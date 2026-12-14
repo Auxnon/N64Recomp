@@ -13,6 +13,7 @@
 
 mod mesg;
 pub mod threads;
+pub mod timer;
 
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -27,7 +28,8 @@ pub type Ptr = i32;
 /// is kept outside guest memory.
 pub const RUNNING_QUEUE: Ptr = -1;
 
-/// libultra's `OS_MESG_BLOCK`.
+/// libultra's `OS_MESG_NOBLOCK` and `OS_MESG_BLOCK`.
+pub const OS_MESG_NOBLOCK: i32 = 0;
 pub const OS_MESG_BLOCK: i32 = 1;
 
 /// `OSThreadState`.

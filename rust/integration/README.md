@@ -37,7 +37,8 @@ standard library. With the game checkout elsewhere, pass this repo's path to CMa
    - `runtime.patch` (N64ModernRuntime): behind `RECOMP_RUST_RUNTIME`, removes the C++
      functions the Rust crate replaces (or forwards them to it), exports the few C++ pieces
      Rust calls back into (the save type, the ROM, `threads.cpp`'s host threads) and
-     registers RDRAM with `recomp_abi_install_guest_memory`. `RecompRustRuntime.cmake`
+     registers RDRAM with `recomp_abi_install_guest_memory`. It also adds `RECOMP_SPEED=<n>`
+     to the C++ timer, which the Rust timer has too. `RecompRustRuntime.cmake`
      defines `RECOMP_RUST_RUNTIME` for both `librecomp` and `ultramodern`.
 3. With clang 22, also move the runtime's pinned fmt to 12.1.0:
    `git -C lib/N64ModernRuntime/N64Recomp/lib/fmt checkout 407c905e`.

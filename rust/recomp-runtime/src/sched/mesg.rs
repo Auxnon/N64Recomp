@@ -1,11 +1,11 @@
 //! Message queues (`mesgqueue.cpp`): `osCreateMesgQueue`, `osSendMesg`, `osJamMesg`,
 //! `osRecvMesg`, and the queue of messages host threads send.
 
-use std::collections::VecDeque;
-use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use recomp_abi::GuestMemory;
+
+use crate::sync::BlockingQueue;
 
 use super::{Host, OS_MESG_BLOCK, Ptr, Scheduler, field};
 
@@ -20,7 +20,7 @@ mod queue {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Queued {
+pub struct Queued {
     mq: Ptr,
     msg: i32,
     jam: bool,
@@ -28,54 +28,7 @@ struct Queued {
 
 /// Messages sent from host threads (VI, timers, the RSP), delivered by the next game thread
 /// that sends or receives (moodycamel's `BlockingConcurrentQueue` in the C++).
-pub struct ExternalMessages {
-    queue: Mutex<VecDeque<Queued>>,
-    available: Condvar,
-}
-
-impl ExternalMessages {
-    pub const fn new() -> Self {
-        Self {
-            queue: Mutex::new(VecDeque::new()),
-            available: Condvar::new(),
-        }
-    }
-
-    fn lock(&self) -> MutexGuard<'_, VecDeque<Queued>> {
-        self.queue.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn push(&self, message: Queued) {
-        self.lock().push_back(message);
-        self.available.notify_one();
-    }
-
-    fn try_pop(&self) -> Option<Queued> {
-        self.lock().pop_front()
-    }
-
-    fn pop(&self) -> Queued {
-        let mut queue = self
-            .available
-            .wait_while(self.lock(), |queue| queue.is_empty())
-            .unwrap_or_else(|e| e.into_inner());
-        queue.pop_front().expect("woken with a message")
-    }
-
-    fn pop_timeout(&self, timeout: Duration) -> Option<Queued> {
-        let (mut queue, _) = self
-            .available
-            .wait_timeout_while(self.lock(), timeout, |queue| queue.is_empty())
-            .unwrap_or_else(|e| e.into_inner());
-        queue.pop_front()
-    }
-}
-
-impl Default for ExternalMessages {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+pub type ExternalMessages = BlockingQueue<Queued>;
 
 fn read(mem: &GuestMemory, mq: Ptr, offset: i64) -> i32 {
     mem.read_i32(field(mq, offset))

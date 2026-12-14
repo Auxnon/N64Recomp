@@ -16,6 +16,8 @@ use crate::saving;
 
 #[cfg(feature = "scheduler")]
 pub mod sched;
+#[cfg(feature = "scheduler")]
+pub mod timer;
 
 unsafe extern "C" {
     fn recomp_save_type() -> u32;

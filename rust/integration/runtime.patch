@@ -563,3 +563,77 @@ index 812c556..5eb5490 100644
  }
 +
 +#endif
+diff --git a/ultramodern/src/timer.cpp b/ultramodern/src/timer.cpp
+index d36ffcc..c95ecca 100644
+--- a/ultramodern/src/timer.cpp
++++ b/ultramodern/src/timer.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include <thread>
+ #include <variant>
+ #include <set>
+@@ -11,14 +12,52 @@
+ #include "Windows.h"
+ #endif
+ 
++#ifdef RECOMP_RUST_RUNTIME
++
++// The clock and timers are in recomp-runtime (rust/recomp-runtime/src/sched/timer.rs), which
++// exports osGetCount, osSetCount, osGetTime, osSetTime, osSetTimer and osStopTimer itself.
++extern "C" void recomp_rs_init_timers(uint8_t* rdram);
++extern "C" uint32_t recomp_rs_get_speed_multiplier();
++extern "C" uint64_t recomp_rs_nanos_since_start();
++
++void ultramodern::init_timers(RDRAM_ARG1) {
++    recomp_rs_init_timers(PASS_RDRAM1);
++}
++
++uint32_t ultramodern::get_speed_multiplier() {
++    return recomp_rs_get_speed_multiplier();
++}
++
++std::chrono::high_resolution_clock::duration ultramodern::time_since_start() {
++    return std::chrono::duration_cast<std::chrono::high_resolution_clock::duration>(
++        std::chrono::nanoseconds{recomp_rs_nanos_since_start()});
++}
++
++// The Rust clock is monotonic; this is its start on high_resolution_clock, taken once.
++std::chrono::high_resolution_clock::time_point ultramodern::get_start() {
++    static const auto start = std::chrono::high_resolution_clock::now() - time_since_start();
++    return start;
++}
++
++#else
++
+ // Start time for the program
+ static std::chrono::high_resolution_clock::time_point start_time = std::chrono::high_resolution_clock::now();
+ // Offset of the duration since program start used to calculate the value for osGetTime. 
+ static int64_t ostime_offset = 0;
+-// Game speed multiplier (1 means no speedup)
+-constexpr uint32_t speed_multiplier = 1;
++// Game speed multiplier (1 means no speedup). RECOMP_SPEED=<n> (1-64) speeds the game up for
++// testing: the VI interrupts and the game clock both run n times faster.
++static uint32_t read_speed_multiplier() {
++    const char* value = std::getenv("RECOMP_SPEED");
++    if (value == nullptr) {
++        return 1;
++    }
++    unsigned long speed = std::strtoul(value, nullptr, 10);
++    return speed < 1 ? 1 : (speed > 64 ? 64 : static_cast<uint32_t>(speed));
++}
++static const uint32_t speed_multiplier = read_speed_multiplier();
+ // N64 CPU counter ticks per millisecond
+-constexpr uint32_t counter_per_ms = 46'875 * speed_multiplier;
++static const uint32_t counter_per_ms = 46'875 * speed_multiplier;
+ 
+ struct OSTimer {
+     PTR(OSTimer) unused1;
+@@ -204,6 +243,8 @@ extern "C" int osStopTimer(RDRAM_ARG PTR(OSTimer) t_) {
+     return 0;
+ }
+ 
++#endif
++
+ #ifdef _WIN32
+ 
+ // The implementations of std::chrono::sleep_until and sleep_for were affected by changing the system clock backwards in older versions

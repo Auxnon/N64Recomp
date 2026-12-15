@@ -51,7 +51,7 @@ index a90db97..2d6f47c 100644
  LDFLAGS  := -nostdlib -T patches.ld -T syms.ld -Map patches.map --unresolved-symbols=ignore-all --emit-relocs
  
 diff --git a/src/game/input.cpp b/src/game/input.cpp
-index f06a5b1..0033cfb 100644
+index f06a5b1..a722074 100644
 --- a/src/game/input.cpp
 +++ b/src/game/input.cpp
 @@ -1,4 +1,12 @@
@@ -67,7 +67,7 @@ index f06a5b1..0033cfb 100644
  #include <mutex>
  
  #include "ultramodern/ultramodern.hpp"
-@@ -100,12 +108,87 @@ bool should_override_keystate(SDL_Scancode key, SDL_Keymod mod) {
+@@ -100,12 +108,90 @@ bool should_override_keystate(SDL_Scancode key, SDL_Keymod mod) {
      return false;        
  }
  
@@ -87,14 +87,17 @@ index f06a5b1..0033cfb 100644
 +        int day, hour, minute;
 +        if (std::sscanf(time, "%d:%d:%d", &day, &hour, &minute) == 3) {
 +            zelda64::set_time((uint8_t)day, (uint8_t)hour, (uint8_t)minute);
-+            printf("[warp] time set to day %d %02d:%02d\n", day, hour, minute);
++            fprintf(stderr, "[warp] time set to day %d %02d:%02d\n", day, hour, minute);
 +        } else {
-+            printf("[warp] RECOMP_WARP_TIME must look like 1:06:00\n");
++            fprintf(stderr, "[warp] RECOMP_WARP_TIME must look like 1:06:00\n");
 +        }
 +    }
 +
 +    const char* target = std::getenv("RECOMP_WARP");
 +    if (target == nullptr) {
++        if (std::getenv("RECOMP_WARP_TIME") == nullptr) {
++            fprintf(stderr, "[warp] F9 pressed, but RECOMP_WARP is not set, e.g. RECOMP_WARP=\"South Clock Town/From Clock Tower\"\n");
++        }
 +        return;
 +    }
 +    std::string spec = target;
@@ -123,18 +126,18 @@ index f06a5b1..0033cfb 100644
 +                }
 +            }
 +            if (entrance < 0) {
-+                printf("[warp] scene \"%s\" has no entrance \"%s\"; it has:\n", scenes[scene].name.c_str(), entrance_name.c_str());
++                fprintf(stderr, "[warp] scene \"%s\" has no entrance \"%s\"; it has:\n", scenes[scene].name.c_str(), entrance_name.c_str());
 +                for (size_t i = 0; i < entrances.size(); i++) {
-+                    printf("[warp]   %zu: %s\n", i, entrances[i].c_str());
++                    fprintf(stderr, "[warp]   %zu: %s\n", i, entrances[i].c_str());
 +                }
 +                return;
 +            }
 +            zelda64::do_warp((int)area, (int)scene, entrance);
-+            printf("[warp] warping to %s / %s\n", scenes[scene].name.c_str(), entrances[entrance].c_str());
++            fprintf(stderr, "[warp] warping to %s / %s\n", scenes[scene].name.c_str(), entrances[entrance].c_str());
 +            return;
 +        }
 +    }
-+    printf("[warp] no scene named \"%s\"; see src/game/scene_table.cpp\n", scene_name.c_str());
++    fprintf(stderr, "[warp] no scene named \"%s\"; see src/game/scene_table.cpp\n", scene_name.c_str());
 +}
 +#endif
 +
@@ -155,7 +158,7 @@ index f06a5b1..0033cfb 100644
              // Skip repeated events when not in the menu
              if (!recompui::is_context_capturing_input() &&
                  event->key.repeat) {
-@@ -160,6 +243,13 @@ bool sdl_event_filter(void* userdata, SDL_Event* event) {
+@@ -160,6 +246,13 @@ bool sdl_event_filter(void* userdata, SDL_Event* event) {
              return true;
          }
  

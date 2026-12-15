@@ -306,7 +306,9 @@ Every phase has an exit check. Don't start the next phase until it passes.
 - Every fix comes with an rt64-oracle fixture.
 - Seen in play (MM, fast3d, 2026-12-13; RT64 draws both correctly):
   - The fall into the hole at the start: the multicolored mask faces in the background are
-    missing and the screen is black.
+    missing and the screen is black. **Fixed** (fast3d f2a875b, confirmed in play 2026-12-15):
+    the background is drawn with the NOISE combiner input, which fast3d refused. NOISE is random
+    per pixel, so its test checks properties (grey, varied, centred), not an rt64-oracle image.
   - The sunrise outside the Clock Tower: its texture is drawn wrong.
   Capture these frames (with the `[fast3d]` diagnostics) before guessing at a cause.
 - Talk to retrofoundry (their Discord) before large features, and keep our local patch stack

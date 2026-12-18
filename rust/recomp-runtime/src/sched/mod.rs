@@ -13,6 +13,7 @@
 
 mod mesg;
 pub mod events;
+pub mod tasks;
 pub mod threads;
 pub mod timer;
 

@@ -19,6 +19,8 @@ pub mod events;
 #[cfg(feature = "scheduler")]
 pub mod sched;
 #[cfg(feature = "scheduler")]
+pub mod tasks;
+#[cfg(feature = "scheduler")]
 pub mod timer;
 
 unsafe extern "C" {

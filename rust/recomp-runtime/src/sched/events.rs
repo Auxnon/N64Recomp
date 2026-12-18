@@ -9,8 +9,8 @@
 //! (mode, framebuffer, flags) into the registers, and, once the game has started, sends the
 //! VI message every `retrace_count` VIs and the AI message every VI.
 //!
-//! The graphics and RSP task threads stay in C++ (they drive the renderer); they reach this
-//! module through `sp_complete`/`dp_complete`, and the VI thread reaches them through
+//! The graphics and RSP task threads (`super::tasks`) reach this module through
+//! `sp_complete`/`dp_complete`, and the VI thread reaches them through
 //! [`EventsHost::screen_update`].
 
 use std::sync::Mutex;

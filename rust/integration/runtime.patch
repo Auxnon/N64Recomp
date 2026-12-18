@@ -357,30 +357,37 @@ index 9dd263b..c719b08 100644
  
 +#endif
 diff --git a/ultramodern/src/events.cpp b/ultramodern/src/events.cpp
-index 46f63f1..c143fef 100644
+index 46f63f1..9feb155 100644
 --- a/ultramodern/src/events.cpp
 +++ b/ultramodern/src/events.cpp
-@@ -136,6 +136,34 @@ ultramodern::renderer::ViRegs* ultramodern::renderer::get_vi_regs() {
+@@ -132,10 +132,41 @@ static struct {
+     moodycamel::ConcurrentQueue<OSThread*> deleted_threads{};
+ } events_context{};
+ 
++#ifdef RECOMP_RUST_RUNTIME
++extern "C" ultramodern::renderer::ViRegs* recomp_rs_vi_regs();
++
++ultramodern::renderer::ViRegs* ultramodern::renderer::get_vi_regs() {
++    return recomp_rs_vi_regs();
++}
++#else
+ ultramodern::renderer::ViRegs* ultramodern::renderer::get_vi_regs() {
      return &events_context.vi.update_screen_regs;
  }
- 
++#endif
++
 +#ifdef RECOMP_RUST_RUNTIME
 +// The VI state, the VI thread and the osVi* and osSetEventMesg functions are in recomp-runtime
 +// (rust/recomp-runtime/src/sched/events.rs), which exports the libultra functions and
 +// total_vis itself. Its VI thread queues screen updates through these.
 +extern "C" void recomp_rs_start_vi_thread(uint8_t* rdram);
-+extern "C" void recomp_rs_join_vi_thread();
 +extern "C" void recomp_rs_sp_complete();
 +extern "C" void recomp_rs_dp_complete();
 +extern "C" void recomp_rs_send_si_message(uint8_t* rdram);
 +
 +extern std::atomic_bool exited;
 +extern moodycamel::LightweightSemaphore graphics_shutdown_ready;
-+
-+extern "C" void recomp_events_screen_update(const ultramodern::renderer::ViRegs* regs) {
-+    events_context.action_queue.enqueue(ScreenUpdateAction{ *regs });
-+}
-+
+ 
 +extern "C" void recomp_events_vi_callback() {
 +    if (events_callbacks.vi_callback != nullptr) {
 +        events_callbacks.vi_callback();
@@ -395,7 +402,7 @@ index 46f63f1..c143fef 100644
  extern "C" void osSetEventMesg(RDRAM_ARG OSEvent event_id, PTR(OSMesgQueue) mq_, OSMesg msg) {
      std::lock_guard lock{ events_context.message_mutex };
  
-@@ -250,6 +278,18 @@ void vi_thread_func() {
+@@ -250,6 +281,18 @@ void vi_thread_func() {
      }
  }
  
@@ -414,37 +421,176 @@ index 46f63f1..c143fef 100644
  void sp_complete() {
      uint8_t* rdram = events_context.rdram;
      std::lock_guard lock{ events_context.message_mutex };
-@@ -262,6 +302,8 @@ void dp_complete() {
+@@ -262,6 +305,137 @@ void dp_complete() {
      osSendMesg(PASS_RDRAM events_context.dp.mq, events_context.dp.msg, OS_MESG_NOBLOCK);
  }
  
 +#endif
 +
++#ifdef RECOMP_RUST_RUNTIME
++// The graphics and RSP task threads, their queues, the display refresh rate and the resolution
++// scale are in recomp-runtime (rust/recomp-runtime/src/sched/tasks.rs). The threads reach the
++// renderer, the RSP microcode and the game's callbacks through these.
++extern "C" int32_t recomp_rs_start_task_threads(uint8_t* rdram, int32_t* chosen_api);
++extern "C" void recomp_rs_join_event_threads();
++extern "C" void recomp_rs_submit_rsp_task(uint8_t* rdram, int32_t task);
++extern "C" void recomp_rs_trigger_config_action();
++extern "C" uint32_t recomp_rs_display_refresh_rate();
++extern "C" float recomp_rs_resolution_scale();
++
++static ultramodern::renderer::WindowHandle renderer_window_handle{};
++
++// The renderer and the graphics config it last accepted, owned by the Rust graphics thread.
++struct RecompRenderer {
++    ultramodern::renderer::GraphicsConfig old_config;
++    std::unique_ptr<ultramodern::renderer::RendererContext> context;
++};
++
++extern "C" RecompRenderer* recomp_renderer_create() {
++    auto* renderer = new RecompRenderer{};
++    renderer->old_config = ultramodern::renderer::get_graphics_config();
++    renderer->context = ultramodern::renderer::create_render_context(events_context.rdram, renderer_window_handle, ultramodern::renderer::get_graphics_config().developer_mode);
++    return renderer;
++}
++
++extern "C" void recomp_renderer_destroy(RecompRenderer* renderer) {
++    delete renderer;
++}
++
++extern "C" bool recomp_renderer_valid(RecompRenderer* renderer) {
++    return renderer->context->valid();
++}
++
++extern "C" int32_t recomp_renderer_setup_result(RecompRenderer* renderer) {
++    return static_cast<int32_t>(renderer->context->get_setup_result());
++}
++
++extern "C" int32_t recomp_renderer_chosen_api(RecompRenderer* renderer) {
++    return static_cast<int32_t>(renderer->context->get_chosen_api());
++}
++
++extern "C" void recomp_renderer_enable_instant_present(RecompRenderer* renderer) {
++    renderer->context->enable_instant_present();
++}
++
++extern "C" void recomp_renderer_send_dl(RecompRenderer* renderer, const OSTask* task) {
++    renderer->context->send_dl(task);
++}
++
++extern "C" void recomp_renderer_update_screen(RecompRenderer* renderer) {
++    renderer->context->update_screen();
++}
++
++extern "C" void recomp_renderer_update_config(RecompRenderer* renderer) {
++    auto new_config = ultramodern::renderer::get_graphics_config();
++    if (renderer->context->update_config(renderer->old_config, new_config)) {
++        renderer->old_config = new_config;
++    }
++}
++
++extern "C" uint32_t recomp_renderer_display_framerate(RecompRenderer* renderer) {
++    return renderer->context->get_display_framerate();
++}
++
++extern "C" float recomp_renderer_resolution_scale(RecompRenderer* renderer) {
++    return renderer->context->get_resolution_scale();
++}
++
++extern "C" void recomp_renderer_shutdown(RecompRenderer* renderer) {
++    renderer->context->shutdown();
++}
++
++extern "C" void recomp_events_gfx_init_callback() {
++    if (events_callbacks.gfx_init_callback != nullptr) {
++        events_callbacks.gfx_init_callback();
++    }
++}
++
++extern "C" void recomp_rsp_init() {
++    ultramodern::rsp::init();
++}
++
++extern "C" bool recomp_rsp_run_task(uint8_t* rdram, int32_t task) {
++    return ultramodern::rsp::run_task(PASS_RDRAM TO_PTR(OSTask, task));
++}
++
++extern "C" [[noreturn]] void recomp_quick_exit() {
++    ULTRAMODERN_QUICK_EXIT();
++}
++
++extern "C" void recomp_measure_input_latency() {
++    ultramodern::measure_input_latency();
++}
++
++extern "C" void recomp_wait_graphics_shutdown() {
++    graphics_shutdown_ready.wait();
++}
++
++uint32_t ultramodern::get_target_framerate(uint32_t original) {
++    auto& config = ultramodern::renderer::get_graphics_config();
++
++    switch (config.rr_option) {
++        case ultramodern::renderer::RefreshRate::Original:
++        default:
++            return original;
++        case ultramodern::renderer::RefreshRate::Manual:
++            return config.rr_manual_value;
++        case ultramodern::renderer::RefreshRate::Display:
++            return recomp_rs_display_refresh_rate();
++    }
++}
++
++uint32_t ultramodern::get_display_refresh_rate() {
++    return recomp_rs_display_refresh_rate();
++}
++
++float ultramodern::get_resolution_scale() {
++    return recomp_rs_resolution_scale();
++}
++
++void ultramodern::trigger_config_action() {
++    recomp_rs_trigger_config_action();
++}
++
++std::atomic<ultramodern::renderer::SetupResult> renderer_setup_result = ultramodern::renderer::SetupResult::Success;
++std::atomic<ultramodern::renderer::GraphicsApi> renderer_chosen_api = ultramodern::renderer::GraphicsApi::Auto;
++
++#else
  void task_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_ready) {
      ultramodern::set_native_thread_name("SP Task Thread");
      ultramodern::set_native_thread_priority(ultramodern::ThreadPriority::Normal);
-@@ -392,6 +434,8 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
+@@ -392,6 +566,10 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
      renderer_context->shutdown();
  }
  
++#endif
++
 +#ifdef RECOMP_RUST_RUNTIME
 +#else
  #define VI_CTRL_TYPE_16             0x00002
  #define VI_CTRL_TYPE_32             0x00003
  #define VI_CTRL_GAMMA_DITHER_ON     0x00004
-@@ -546,6 +590,8 @@ extern "C" PTR(void) osViGetCurrentFramebuffer() {
+@@ -546,6 +724,14 @@ extern "C" PTR(void) osViGetCurrentFramebuffer() {
      return events_context.vi.get_cur_state()->framebuffer;
  }
  
 +#endif
 +
++#ifdef RECOMP_RUST_RUNTIME
++void ultramodern::submit_rsp_task(RDRAM_ARG PTR(OSTask) task_) {
++    recomp_rs_submit_rsp_task(PASS_RDRAM task_);
++}
++
++#else
  void ultramodern::submit_rsp_task(RDRAM_ARG PTR(OSTask) task_) {
      OSTask* task = TO_PTR(OSTask, task_);
  
-@@ -559,10 +605,18 @@ void ultramodern::submit_rsp_task(RDRAM_ARG PTR(OSTask) task_) {
+@@ -559,11 +745,32 @@ void ultramodern::submit_rsp_task(RDRAM_ARG PTR(OSTask) task_) {
      }
  }
  
++#endif
++
 +#ifdef RECOMP_RUST_RUNTIME
 +void ultramodern::send_si_message(RDRAM_ARG1) {
 +    recomp_rs_send_si_message(PASS_RDRAM1);
@@ -458,9 +604,29 @@ index 46f63f1..c143fef 100644
 +#endif
 +
  void ultramodern::init_events(RDRAM_ARG ultramodern::renderer::WindowHandle window_handle) {
++#ifdef RECOMP_RUST_RUNTIME
++    events_context.rdram = rdram;
++    renderer_window_handle = window_handle;
++    // Returns once both threads are ready, as below.
++    int32_t chosen_api = 0;
++    int32_t setup = recomp_rs_start_task_threads(rdram, &chosen_api);
++    renderer_chosen_api.store(static_cast<ultramodern::renderer::GraphicsApi>(chosen_api));
++    if (setup != 0) {
++        renderer_setup_result.store(static_cast<ultramodern::renderer::SetupResult>(setup));
++    }
++#else
      moodycamel::LightweightSemaphore gfx_thread_ready;
      moodycamel::LightweightSemaphore task_thread_ready;
-@@ -603,12 +657,20 @@ void ultramodern::init_events(RDRAM_ARG ultramodern::renderer::WindowHandle wind
+     events_context.rdram = rdram;
+@@ -574,6 +781,7 @@ void ultramodern::init_events(RDRAM_ARG ultramodern::renderer::WindowHandle wind
+     // running before we're able to handle RSP tasks.
+     gfx_thread_ready.wait();
+     task_thread_ready.wait();
++#endif
+ 
+     ultramodern::renderer::SetupResult setup_result = renderer_setup_result.load();
+     if (setup_result != ultramodern::renderer::SetupResult::Success) {
+@@ -603,14 +811,23 @@ void ultramodern::init_events(RDRAM_ARG ultramodern::renderer::WindowHandle wind
          throw std::runtime_error("Failed to initialize the renderer");
      }
  
@@ -472,15 +638,18 @@ index 46f63f1..c143fef 100644
  }
  
  void ultramodern::join_event_threads() {
-     events_context.sp.gfx_thread.join();
 +#ifdef RECOMP_RUST_RUNTIME
-+    recomp_rs_join_vi_thread();
++    // The graphics thread, the VI thread, then the RSP task thread, as below.
++    recomp_rs_join_event_threads();
 +#else
+     events_context.sp.gfx_thread.join();
      events_context.vi.thread.join();
-+#endif
  
      // Send a null RSP task to indicate that the RSP task thread should exit.
      events_context.sp_task_queue.enqueue(nullptr);
+     events_context.sp.task_thread.join();
++#endif
+ }
 diff --git a/ultramodern/src/mesgqueue.cpp b/ultramodern/src/mesgqueue.cpp
 index 6f38e02..4fc8ab9 100644
 --- a/ultramodern/src/mesgqueue.cpp

@@ -1,8 +1,8 @@
 //! The VI and event messages' C boundary (`crate::sched::events`): libultra's `osVi*` and
 //! `osSetEventMesg` under their C names, `total_vis` (which librecomp's `wait_one_frame`
 //! polls), and the `recomp_rs_*` functions `runtime.patch` forwards `events.cpp`'s VI thread,
-//! `sp_complete`, `dp_complete` and `send_si_message` to. The VI thread calls back into
-//! `events.cpp` to queue screen updates for the graphics thread.
+//! `sp_complete`, `dp_complete` and `send_si_message` to. The VI thread queues screen updates
+//! for the graphics thread (`super::tasks`).
 
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
@@ -19,7 +19,6 @@ use crate::sched::{OS_MESG_NOBLOCK, Ptr};
 use crate::sync::lock;
 
 unsafe extern "C" {
-    fn recomp_events_screen_update(regs: *const ViRegs);
     fn recomp_events_vi_callback();
     fn recomp_is_game_started() -> bool;
 }
@@ -58,8 +57,7 @@ impl EventsHost for CxxEventsHost {
     }
 
     fn screen_update(&self, regs: &ViRegs) {
-        // SAFETY: `ViRegs` has `renderer::ViRegs`'s layout; the C++ copies it into its queue.
-        unsafe { recomp_events_screen_update(regs) }
+        super::tasks::TASKS.screen_update(regs);
     }
 
     fn vi_callback(&self) {

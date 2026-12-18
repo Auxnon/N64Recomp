@@ -461,6 +461,30 @@ Notes:
     the retrace count or the dither filter's antialias bits fails it within 50 VIs.
     That completes the scheduler core (step 4) apart from the graphics and RSP task threads,
     which move with the renderer interface.
+  - Step 4e (2026-12-18): the graphics and RSP task threads (the rest of `events.cpp`) are in
+    `recomp-runtime/src/sched/tasks.rs`: `submit_rsp_task`, the graphics thread's action
+    queue (display lists, screen updates, config changes), the RSP task thread,
+    `trigger_config_action`, `get_vi_regs`, `get_display_refresh_rate` and
+    `get_resolution_scale`. The Rust VI thread now queues screen updates directly.
+    The renderer stays C++: the graphics thread drives `RendererContext` through one C call
+    per method (`recomp_renderer_*` in `runtime.patch`), behind a `Renderer` trait. The shim
+    keeps the window handle and the last accepted graphics config, so Rust never sees either
+    (the handle is a struct on Windows and macOS). `init_events` still shows the setup error
+    message box, from the result the Rust start returns.
+    `recomp-runtime-ctest`'s `tasks` test runs 40 scenarios (every eighth with a renderer that
+    fails to come up) through the Rust and the verbatim `gfx_thread_func`, `task_thread_func`
+    and `submit_rsp_task`, against a stand-in renderer and RSP that log every call. Each
+    scenario has 60 bursts of graphics tasks, other RSP tasks, screen updates and config
+    actions, waits for both sides to finish, and changes whether the game has started, the
+    renderer's reports and the config between bursts. Both threads' logs (with the task words
+    and the VI registers the renderer reads), the refresh rate, the resolution scale and the
+    setup result must match. Each of seven planted bugs fails it: the SP message after the
+    display list, instant present every time, the registers stored after the screen update,
+    the setup result or the scale dropped, the init callbacks swapped, graphics tasks sent to
+    the RSP thread. Stable over 15 runs.
+    Not covered: the RSP task thread reads its task when it runs, not when it is submitted,
+    and the test never changes a task in between (that would race).
+    That completes the scheduler core (step 4).
 - At the end, switch the build so Cargo hosts it (see Layout).
 
 ### Phase 6 (optional): generating Rust instead of C

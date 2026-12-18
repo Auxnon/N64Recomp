@@ -1,8 +1,9 @@
 // ultramodern's VI and event code (ultramodern/src/events.cpp, with osVirtualToPhysical from
 // misc_ultra.cpp), copied verbatim from N64ModernRuntime df7e820 inside namespace `refevents`,
-// so recomp-runtime's sched::events can be checked against it. The renderer, the clock and
-// osSendMesg are stand-ins below; the clock is the test's (a `high_resolution_clock` declared in
-// the namespace), so the VI thread can be stepped one VI at a time. Regenerate rather than edit; the prelude above the copies and the test
+// so recomp-runtime's sched::events and sched::tasks can be checked against it. The renderer,
+// the RSP, the clock and osSendMesg are stand-ins below; the clock is the test's (a
+// `high_resolution_clock` declared in the namespace), so the VI thread can be stepped one VI at
+// a time, and the renderer and RSP log every call to the test. Regenerate rather than edit; the prelude above the copies and the test
 // controls below them are the only hand-written parts.
 
 #include <atomic>
@@ -126,14 +127,16 @@ extern "C" u32 osVirtualToPhysical(PTR(void) addr);
 
 namespace ultramodern {
 enum class ThreadPriority { Low, Normal, High, VeryHigh, Critical };
-inline void set_native_thread_name(const std::string&) {}
+// Which thread a call came from: only the RSP task thread is named this.
+inline thread_local bool ctest_on_task_thread = false;
+inline void set_native_thread_name(const std::string& name) { ctest_on_task_thread = name == "SP Task Thread"; }
 inline void set_native_thread_priority(ThreadPriority) {}
 std::chrono::high_resolution_clock::time_point get_start();
 std::chrono::high_resolution_clock::duration time_since_start();
 void sleep_until(const std::chrono::high_resolution_clock::time_point& time_point);
 uint32_t get_speed_multiplier();
 bool is_game_started();
-inline void measure_input_latency() {}
+void measure_input_latency();
 uint32_t get_target_framerate(uint32_t original);
 uint32_t get_display_refresh_rate();
 float get_resolution_scale();
@@ -153,8 +156,8 @@ struct callbacks_t {
 void set_callbacks(const callbacks_t& callbacks);
 }
 namespace rsp {
-inline void init() {}
-inline bool run_task(RDRAM_ARG const OSTask*) { return true; }
+void init();
+bool run_task(RDRAM_ARG const OSTask* task);
 }
 namespace renderer {
 struct ViRegs {
@@ -184,7 +187,7 @@ struct GraphicsConfig {
     RefreshRate rr_option = RefreshRate::Original;
     int rr_manual_value = 60;
 };
-inline const GraphicsConfig& get_graphics_config() { static GraphicsConfig config; return config; }
+const GraphicsConfig& get_graphics_config();
 class RendererContext {
 public:
     virtual ~RendererContext() = default;
@@ -199,8 +202,7 @@ public:
     virtual uint32_t get_display_framerate() const = 0;
     virtual float get_resolution_scale() const = 0;
 };
-// Never called: the test starts only the VI thread.
-inline std::unique_ptr<RendererContext> create_render_context(uint8_t*, WindowHandle, bool) { std::abort(); }
+std::unique_ptr<RendererContext> create_render_context(uint8_t* rdram, WindowHandle window_handle, bool developer_mode);
 }
 void init_events(RDRAM_ARG renderer::WindowHandle window_handle);
 void join_event_threads();
@@ -866,6 +868,83 @@ uint32_t ultramodern::get_speed_multiplier() { return host.speed; }
 bool ultramodern::is_game_started() { return host.game_started(host.user); }
 
 static void ctest_vi_callback() { host.vi_callback(host.user); }
+
+// ---- test controls: the task threads ----
+
+// What the stand-in renderer and RSP do: each call is logged as a kind and some words (with
+// whether it came from the RSP task thread), and the renderer's answers are asked for.
+struct CtestTasksHost {
+    void* user;
+    void (*log)(void* user, uint32_t kind, const uint32_t* words, uint32_t count, bool task_thread);
+    uint32_t (*query)(void* user, uint32_t what);
+};
+static CtestTasksHost tasks_host;
+
+enum CtestLog : uint32_t {
+    LOG_CREATE, LOG_VALID, LOG_CHOSEN_API, LOG_SETUP_RESULT, LOG_GFX_INIT, LOG_RSP_INIT,
+    LOG_INSTANT_PRESENT, LOG_SEND_DL, LOG_UPDATE_SCREEN, LOG_FRAMERATE, LOG_SCALE,
+    LOG_UPDATE_CONFIG, LOG_SHUTDOWN, LOG_MEASURE_LATENCY, LOG_RUN_TASK, LOG_SEND, LOG_DESTROY,
+};
+enum CtestQuery : uint32_t {
+    QUERY_VALID, QUERY_SETUP_RESULT, QUERY_CHOSEN_API, QUERY_FRAMERATE, QUERY_SCALE,
+    QUERY_ACCEPT_CONFIG,
+};
+
+static void ctest_log(uint32_t kind, const uint32_t* words = nullptr, uint32_t count = 0) {
+    tasks_host.log(tasks_host.user, kind, words, count, ultramodern::ctest_on_task_thread);
+}
+static uint32_t ctest_query(uint32_t what) { return tasks_host.query(tasks_host.user, what); }
+
+static ultramodern::renderer::GraphicsConfig ctest_config;
+const ultramodern::renderer::GraphicsConfig& ultramodern::renderer::get_graphics_config() { return ctest_config; }
+
+class CtestRenderer : public ultramodern::renderer::RendererContext {
+public:
+    ~CtestRenderer() override { ctest_log(LOG_DESTROY); }
+    bool valid() override { ctest_log(LOG_VALID); return ctest_query(QUERY_VALID) != 0; }
+    ultramodern::renderer::SetupResult get_setup_result() const override {
+        ctest_log(LOG_SETUP_RESULT);
+        return static_cast<ultramodern::renderer::SetupResult>(ctest_query(QUERY_SETUP_RESULT));
+    }
+    ultramodern::renderer::GraphicsApi get_chosen_api() const override {
+        ctest_log(LOG_CHOSEN_API);
+        return static_cast<ultramodern::renderer::GraphicsApi>(ctest_query(QUERY_CHOSEN_API));
+    }
+    bool update_config(const ultramodern::renderer::GraphicsConfig& old_config, const ultramodern::renderer::GraphicsConfig& new_config) override {
+        bool accept = ctest_query(QUERY_ACCEPT_CONFIG) != 0;
+        uint32_t words[3] = { (uint32_t)old_config.rr_manual_value, (uint32_t)new_config.rr_manual_value, accept };
+        ctest_log(LOG_UPDATE_CONFIG, words, 3);
+        return accept;
+    }
+    void enable_instant_present() override { ctest_log(LOG_INSTANT_PRESENT); }
+    void send_dl(const OSTask* task) override { ctest_log(LOG_SEND_DL, &task->t.type, 16); }
+    void update_screen() override {
+        ctest_log(LOG_UPDATE_SCREEN, &ultramodern::renderer::get_vi_regs()->VI_STATUS_REG, 14);
+    }
+    void shutdown() override { ctest_log(LOG_SHUTDOWN); }
+    uint32_t get_display_framerate() const override { ctest_log(LOG_FRAMERATE); return ctest_query(QUERY_FRAMERATE); }
+    float get_resolution_scale() const override {
+        ctest_log(LOG_SCALE);
+        uint32_t bits = ctest_query(QUERY_SCALE);
+        float scale;
+        std::memcpy(&scale, &bits, sizeof(scale));
+        return scale;
+    }
+};
+
+std::unique_ptr<ultramodern::renderer::RendererContext> ultramodern::renderer::create_render_context(uint8_t*, WindowHandle, bool developer_mode) {
+    uint32_t dev = developer_mode;
+    ctest_log(LOG_CREATE, &dev, 1);
+    return std::make_unique<CtestRenderer>();
+}
+void ultramodern::rsp::init() { ctest_log(LOG_RSP_INIT); }
+bool ultramodern::rsp::run_task(RDRAM_ARG const OSTask* task) {
+    (void)rdram;
+    ctest_log(LOG_RUN_TASK, &task->t.type, 16);
+    return true;
+}
+void ultramodern::measure_input_latency() { ctest_log(LOG_MEASURE_LATENCY); }
+static void ctest_gfx_init_callback() { ctest_log(LOG_GFX_INIT); }
 } // namespace refevents
 
 extern "C" {
@@ -903,4 +982,52 @@ void ctest_events_sp_complete() { refevents::sp_complete(); }
 void ctest_events_dp_complete() { refevents::dp_complete(); }
 void ctest_events_send_si(uint8_t* rdram) { refevents::ultramodern::send_si_message(rdram); }
 uint32_t ctest_events_virtual_to_physical(int32_t addr) { return refevents::refevents_osVirtualToPhysical(addr); }
+
+// Starts the graphics and RSP task threads as init_events does (without the VI thread, which
+// the test stands in for with screen updates) and waits for both. Returns the setup result and
+// the chosen API. Every scenario starts afresh: nothing left queued, not exited.
+int32_t ctest_tasks_start(uint8_t* rdram, const refevents::CtestEventsHost* host, const refevents::CtestTasksHost* tasks_host, int32_t* chosen_api) {
+    namespace re = refevents;
+    re::host = *host;
+    re::tasks_host = *tasks_host;
+    re::exited = false;
+    re::display_refresh_rate = 60;
+    re::resolution_scale = 1.0f;
+    re::renderer_setup_result = re::ultramodern::renderer::SetupResult::Success;
+    re::renderer_chosen_api = re::ultramodern::renderer::GraphicsApi::Auto;
+    re::ctest_config = {};
+    re::ultramodern::events::set_callbacks({re::ctest_vi_callback, re::ctest_gfx_init_callback});
+    re::ultramodern::renderer::WindowHandle window_handle = nullptr;
+
+    // As init_events.
+    moodycamel::LightweightSemaphore gfx_thread_ready;
+    moodycamel::LightweightSemaphore task_thread_ready;
+    re::events_context.rdram = rdram;
+    re::events_context.sp.gfx_thread = std::thread{ re::gfx_thread_func, rdram, &gfx_thread_ready, window_handle };
+    re::events_context.sp.task_thread = std::thread{ re::task_thread_func, rdram, &task_thread_ready };
+    gfx_thread_ready.wait();
+    task_thread_ready.wait();
+
+    *chosen_api = static_cast<int32_t>(re::renderer_chosen_api.load());
+    return static_cast<int32_t>(re::renderer_setup_result.load());
+}
+void ctest_tasks_submit(uint8_t* rdram, int32_t task) { refevents::ultramodern::submit_rsp_task(rdram, task); }
+// A screen update as the VI thread queues it.
+void ctest_tasks_screen_update(const refevents::ultramodern::renderer::ViRegs* regs) {
+    refevents::events_context.action_queue.enqueue(refevents::ScreenUpdateAction{ *regs });
+}
+void ctest_tasks_trigger_config_action() { refevents::ultramodern::trigger_config_action(); }
+void ctest_tasks_set_config(int32_t manual_value) { refevents::ctest_config.rr_manual_value = manual_value; }
+uint32_t ctest_tasks_display_refresh_rate() { return refevents::ultramodern::get_display_refresh_rate(); }
+float ctest_tasks_resolution_scale() { return refevents::ultramodern::get_resolution_scale(); }
+void ctest_tasks_exit() { refevents::exited = true; }
+// Whether the caller is the RSP task thread (for osSendMesg's stand-in).
+bool ctest_tasks_on_task_thread() { return refevents::ultramodern::ctest_on_task_thread; }
+void ctest_tasks_shutdown_ready() { refevents::graphics_shutdown_ready.signal(); }
+// As join_event_threads, without the VI thread.
+void ctest_tasks_join() {
+    refevents::events_context.sp.gfx_thread.join();
+    refevents::events_context.sp_task_queue.enqueue(nullptr);
+    refevents::events_context.sp.task_thread.join();
+}
 }

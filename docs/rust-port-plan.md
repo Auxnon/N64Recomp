@@ -309,7 +309,10 @@ Every phase has an exit check. Don't start the next phase until it passes.
     missing and the screen is black. **Fixed** (fast3d f2a875b, confirmed in play 2026-12-15):
     the background is drawn with the NOISE combiner input, which fast3d refused. NOISE is random
     per pixel, so its test checks properties (grey, varied, centred), not an rt64-oracle image.
-  - The sunrise outside the Clock Tower: its texture is drawn wrong.
+  - The sunrise outside the Clock Tower: its texture is drawn wrong. **Fixed** (fast3d cf0c9c7):
+    the sun is drawn with texture perspective off (G_TP_NONE), where hardware samples triangles
+    at half their coordinates, as RT64 does. fast3d sampled the full range: two side-by-side suns
+    and a strip of display-list bytes. Found by logging RT64's tile state for the same draw.
   Capture these frames (with the `[fast3d]` diagnostics) before guessing at a cause.
 - Talk to retrofoundry (their Discord) before large features, and keep our local patch stack
   small.

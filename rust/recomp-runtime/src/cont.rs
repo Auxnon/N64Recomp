@@ -2,12 +2,11 @@
 //! `osCont*` and `osMotor*` calls, answered from the game's input callbacks
 //! (`ultramodern::input::callbacks_t`, still C++, reached through `crate::cxx`).
 //!
-//! The behavior is the C++'s, including two departures from libultra that are kept for parity
-//! and listed in docs/rust-port-plan.md: the connected-controller bit pattern holds only the
-//! last connected port, and a pad that doesn't answer keeps its old guest data (its `err_no`
-//! included). One case differs from the C++: with fewer than four channels
-//! (`osContSetCh`), the C++ copies uninitialized stack memory for the channels it didn't read;
-//! here they are left alone, as for a pad that doesn't answer.
+//! The behavior is the C++'s, with two fixes that make it libultra's (docs/rust-port-plan.md,
+//! step 5a): the connected-controller bit pattern has every connected port's bit (the C++
+//! keeps only the last), and every channel read gets its `err_no`, a pad that doesn't answer
+//! included (the C++ leaves that pad's old guest data). Channels not read (fewer than four
+//! set with `osContSetCh`) are left alone, where the C++ copies uninitialized stack memory.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -59,8 +58,7 @@ fn get_init_data(mem: &recomp_abi::GuestMemory, data: i32) -> u8 {
             mem.write_u16(status, CONT_TYPE_NORMAL);
             mem.write_u8(status + 2, u8::from(pak != Pak::None));
             mem.write_u8(status + 3, 0);
-            // As the C++: only the last connected port's bit.
-            pattern = 1 << controller;
+            pattern |= 1 << controller;
         }
     }
     pattern
@@ -125,18 +123,21 @@ recomp_export! {
     }
 
     /// `void osContGetReadData(OSContPad* data)`: 6 bytes per channel (button, stick x and y,
-    /// err_no). Only the pads that answered are written, as the C++ does.
+    /// err_no). As libultra: each channel read gets its `err_no`, and the buttons and stick
+    /// only if the pad answered.
     fn osContGetReadData_recomp(mem: &GuestMemory, ctx: &mut RecompContext) {
         let data = ctx.arg_i32(0);
         for (controller, pad) in read_pads().into_iter().enumerate() {
-            let Some(pad) = pad.filter(|p| p.err_no == 0) else {
+            let Some(pad) = pad else {
                 continue;
             };
             let base = 6 * controller as i64;
-            mem.write_u16(at(data, base), pad.button);
-            mem.write_u8(at(data, base + 2), pad.stick_x as u8);
-            mem.write_u8(at(data, base + 3), pad.stick_y as u8);
             mem.write_u8(at(data, base + 4), pad.err_no);
+            if pad.err_no == 0 {
+                mem.write_u16(at(data, base), pad.button);
+                mem.write_u8(at(data, base + 2), pad.stick_x as u8);
+                mem.write_u8(at(data, base + 3), pad.stick_y as u8);
+            }
         }
     }
 

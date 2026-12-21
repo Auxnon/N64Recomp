@@ -2,7 +2,8 @@
 // (ultramodern/src/input.cpp), copied verbatim from N64ModernRuntime df7e820 inside namespace
 // `refcont`, so recomp-runtime's cont.rs can be checked against them. The input callbacks and
 // the SI message are stand-ins below. Regenerate rather than edit; the prelude above the copies
-// and the test controls below them are the only hand-written parts.
+// and the test controls below them are the only hand-written parts, apart from two edits
+// marked `ctest: libultra fix`, which cont.rs makes too (docs/rust-port-plan.md, step 5a).
 
 #include <algorithm>
 #include <cassert>
@@ -195,15 +196,23 @@ extern "C" void osContGetReadData_recomp(uint8_t* rdram, recomp_context* ctx) {
     PTR(OSContPad) data = _arg<0, PTR(OSContPad)>(rdram, ctx);
 
     OSContPad dummy_data[MAXCONTROLLERS];
+    // ctest: libultra fix. Channels not read are marked and left alone, and every channel read
+    // gets its err_no; the buttons and stick only if the pad answered.
+    for (int controller = 0; controller < MAXCONTROLLERS; controller++) {
+        dummy_data[controller].err_no = 0xFF;
+    }
 
     osContGetReadData(dummy_data);
 
     for (int controller = 0; controller < MAXCONTROLLERS; controller++) {
+        if (dummy_data[controller].err_no == 0xFF) {
+            continue;
+        }
+        MEM_B(6 * controller + 4, data) = dummy_data[controller].err_no;
         if (dummy_data[controller].err_no == 0) {
             MEM_H(6 * controller + 0, data) = dummy_data[controller].button;
             MEM_B(6 * controller + 2, data) = dummy_data[controller].stick_x;
             MEM_B(6 * controller + 3, data) = dummy_data[controller].stick_y;
-            MEM_B(6 * controller + 4, data) = dummy_data[controller].err_no;
         }
     }
 }
@@ -335,7 +344,7 @@ static void __osContGetInitData(u8* pattern, OSContStatus *data) {
             data[controller].status = device_info.connected_pak != ultramodern::input::Pak::None;
             data[controller].err_no = 0x00;
 
-            *pattern = 1 << controller;
+            *pattern |= 1 << controller; // ctest: libultra fix (was `=`)
         }
         else {
             // Mark controller as not connected

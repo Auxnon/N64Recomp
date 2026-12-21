@@ -489,13 +489,17 @@ Notes:
     `input.cpp`) are in `recomp-runtime/src/cont.rs`. The game's input callbacks stay C++
     (`recomp_input_*` in `runtime.patch`). Owning the input path in Rust is the hook for
     input recording, replay and netplay (the Gauntlet multiplayer goal).
-    Kept as in the C++, with fixes to follow: the connected-port bit pattern holds only the
-    last connected port (`=` for `|=`), and a pad that doesn't answer keeps its old guest data,
-    `err_no` included. With fewer than four channels set, the C++ copies uninitialized stack
-    memory for the others; Rust leaves them alone.
+    Fixed to match libultra (a second commit), since Gauntlet's four players need them: the
+    connected-port bit pattern now has every connected port's bit (the C++ wrote `=` for
+    `|=`, keeping only the last), and every channel read gets its `err_no`, a pad that doesn't
+    answer included (the C++ left that pad's old guest data). Channels not read (fewer than
+    four set with `osContSetCh`) are left alone, where the C++ copied uninitialized stack
+    memory. MM connects only port 1, so its bit pattern is unchanged; ports 2 to 4 now read
+    as not answering, as on hardware with no pads.
     `recomp-runtime-ctest`'s `cont` test makes 30,000 random calls of all 13 exports against
     verbatim copies, changing the four ports' answers between calls; registers, guest memory,
-    SI messages and every callback call must match. Each of seven planted bugs fails it.
+    SI messages and every callback call must match. The reference carries the two fixes as
+    marked edits. Each of seven planted bugs fails it, and so does reverting either fix.
 - At the end, switch the build so Cargo hosts it (see Layout).
 
 ### Phase 6 (optional): generating Rust instead of C

@@ -4,8 +4,7 @@
 //! Random calls of every export, from random registers, with the four ports' stand-in
 //! callbacks (connected or not, with a rumble pak or not, answering or not, any buttons and
 //! stick) changed between calls. Registers, guest memory, SI messages and every callback call
-//! must match. `osContGetReadData` isn't called while fewer than four channels are set: the
-//! C++ then copies uninitialized stack memory (see `cont.rs`).
+//! must match. The reference carries cont.rs's two libultra fixes, marked in its source.
 
 use recomp_abi::reg;
 use recomp_runtime::cont;
@@ -71,8 +70,6 @@ fn controllers_match_the_cpp() {
     for port in 0..4 {
         set_port(&mut rng, port);
     }
-    // Channels both sides read (0 until osContInit).
-    let mut channels = 0;
 
     for step in 0..STEPS {
         if rng.below(3) == 0 {
@@ -145,14 +142,10 @@ fn controllers_match_the_cpp() {
                 let byte = rng.below(4);
                 ctx.r[reg::A1] = pointer(&mut rng, PATTERN + byte);
                 ctx.r[reg::A2] = pointer(&mut rng, STATUS);
-                channels = 4;
             }
             1 | 5 => ctx.r[reg::A0] = pointer(&mut rng, 0x80),
             2 => ctx.r[reg::A0] = pointer(&mut rng, 0x80),
             3 | 4 => {
-                if channels < 4 {
-                    continue;
-                }
                 let offset = 2 * rng.below(4);
                 ctx.r[reg::A0] = pointer(&mut rng, PADS + offset);
             }
@@ -160,7 +153,6 @@ fn controllers_match_the_cpp() {
             7 => {
                 let ch = rng.below(8);
                 ctx.r[reg::A0] = (rng.next_u64() & !0xFF) | ch;
-                channels = ch.min(4);
             }
             8 => {
                 ctx.r[reg::A0] = pointer(&mut rng, PFS);

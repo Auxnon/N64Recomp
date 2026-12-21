@@ -1,3 +1,23 @@
+diff --git a/librecomp/src/cont.cpp b/librecomp/src/cont.cpp
+index 7ad6c21..0a8ffa0 100644
+--- a/librecomp/src/cont.cpp
++++ b/librecomp/src/cont.cpp
+@@ -2,6 +2,9 @@
+ 
+ #include "helpers.hpp"
+ 
++#ifdef RECOMP_RUST_RUNTIME
++// The controller and rumble functions are in recomp-runtime (rust/recomp-runtime/src/cont.rs).
++#else
+ #define MAXCONTROLLERS 4
+ 
+ extern "C" void recomp_set_current_frame_poll_id(uint8_t* rdram, recomp_context* ctx) {
+@@ -115,3 +118,5 @@ extern "C" void osMotorStop_recomp(uint8_t* rdram, recomp_context* ctx) {
+ 
+     _return<s32>(ctx, ret);
+ }
++
++#endif
 diff --git a/librecomp/src/eep.cpp b/librecomp/src/eep.cpp
 index 048246e..ada8fbb 100644
 --- a/librecomp/src/eep.cpp
@@ -650,6 +670,56 @@ index 46f63f1..9feb155 100644
      events_context.sp.task_thread.join();
 +#endif
  }
+diff --git a/ultramodern/src/input.cpp b/ultramodern/src/input.cpp
+index 03a7c6b..bec8aa9 100644
+--- a/ultramodern/src/input.cpp
++++ b/ultramodern/src/input.cpp
+@@ -22,6 +22,39 @@ void ultramodern::measure_input_latency() {
+ #endif
+ }
+ 
++#ifdef RECOMP_RUST_RUNTIME
++// The osCont* and osMotor* functions are in recomp-runtime (rust/recomp-runtime/src/cont.rs),
++// which reaches the game's input callbacks through these.
++extern "C" void recomp_input_poll() {
++    if (input_callbacks.poll_input != nullptr) {
++        input_callbacks.poll_input();
++    }
++    update_poll_time();
++}
++
++extern "C" bool recomp_input_get(int32_t controller, uint16_t* buttons, float* x, float* y) {
++    if (input_callbacks.get_input == nullptr) {
++        return false;
++    }
++    return input_callbacks.get_input(controller, buttons, x, y);
++}
++
++extern "C" void recomp_input_set_rumble(int32_t controller, bool on) {
++    if (input_callbacks.set_rumble != nullptr) {
++        input_callbacks.set_rumble(controller, on);
++    }
++}
++
++extern "C" void recomp_input_device_info(int32_t controller, int32_t* device, int32_t* pak) {
++    ultramodern::input::connected_device_info_t device_info{};
++    if (input_callbacks.get_connected_device_info != nullptr) {
++        device_info = input_callbacks.get_connected_device_info(controller);
++    }
++    *device = static_cast<int32_t>(device_info.connected_device);
++    *pak = static_cast<int32_t>(device_info.connected_pak);
++}
++
++#else
+ #define MAXCONTROLLERS 4
+ 
+ #define CONT_NO_RESPONSE_ERROR 0x8
+@@ -177,3 +210,5 @@ s32 __osMotorAccess(RDRAM_ARG PTR(OSPfs) pfs_, s32 flag) {
+ 
+     return 0;
+ }
++
++#endif
 diff --git a/ultramodern/src/mesgqueue.cpp b/ultramodern/src/mesgqueue.cpp
 index 6f38e02..4fc8ab9 100644
 --- a/ultramodern/src/mesgqueue.cpp

@@ -35,6 +35,16 @@ unsafe extern "C" {
     fn recomp_fatal_error(message: *const c_char) -> !;
     fn recomp_message_box(message: *const c_char);
     fn recomp_exited() -> bool;
+    fn recomp_input_poll();
+    fn recomp_input_get(controller: i32, buttons: *mut u16, x: *mut f32, y: *mut f32) -> bool;
+    fn recomp_input_set_rumble(controller: i32, on: bool);
+    fn recomp_input_device_info(controller: i32, device: *mut i32, pak: *mut i32);
+}
+
+// Without the Rust scheduler (recomp-runtime-ctest), a stand-in sends the SI message.
+#[cfg(not(feature = "scheduler"))]
+unsafe extern "C-unwind" {
+    fn recomp_send_si_message(rdram: *mut u8);
 }
 
 // Without the Rust scheduler, the C++ (or a test's stand-in) defines it.
@@ -129,6 +139,64 @@ pub fn send_mesg(mem: &GuestMemory, mq: i32, msg: i32, flag: i32) -> i32 {
 pub fn send_mesg(mem: &GuestMemory, mq: i32, msg: i32, flag: i32) -> i32 {
     // SAFETY: the C message queue code takes the guest RDRAM and a guest pointer.
     unsafe { osSendMesg(mem.as_ptr(), mq, msg, flag) }
+}
+
+/// `ultramodern::input::Device`, in declaration order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Device {
+    None,
+    Controller,
+}
+
+/// `ultramodern::input::Pak`, in declaration order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pak {
+    None,
+    RumblePak,
+}
+
+/// The game's `poll_input` callback, if any.
+pub fn input_poll() {
+    // SAFETY: calls the game's callback.
+    unsafe { recomp_input_poll() }
+}
+
+/// The game's `get_input` callback for `controller`: buttons and the stick (-1 to 1), or
+/// `None` if it has no callback or the pad didn't answer.
+pub fn input_get(controller: i32) -> Option<(u16, f32, f32)> {
+    let (mut buttons, mut x, mut y) = (0, 0.0, 0.0);
+    // SAFETY: the three out-pointers are valid for the call.
+    unsafe { recomp_input_get(controller, &mut buttons, &mut x, &mut y) }.then_some((buttons, x, y))
+}
+
+/// The game's `set_rumble` callback, if any.
+pub fn input_set_rumble(controller: i32, on: bool) {
+    // SAFETY: calls the game's callback.
+    unsafe { recomp_input_set_rumble(controller, on) }
+}
+
+/// The game's `get_connected_device_info` callback (nothing connected without one).
+pub fn input_device_info(controller: i32) -> (Device, Pak) {
+    let (mut device, mut pak) = (0, 0);
+    // SAFETY: the out-pointers are valid for the call.
+    unsafe { recomp_input_device_info(controller, &mut device, &mut pak) };
+    (
+        if device == 1 { Device::Controller } else { Device::None },
+        if pak == 1 { Pak::RumblePak } else { Pak::None },
+    )
+}
+
+/// `ultramodern::send_si_message`, from a game thread: may switch threads.
+#[cfg(feature = "scheduler")]
+pub fn send_si_message(mem: &GuestMemory) {
+    events::EVENTS.send_si_message(mem);
+}
+
+/// `ultramodern::send_si_message`.
+#[cfg(not(feature = "scheduler"))]
+pub fn send_si_message(mem: &GuestMemory) {
+    // SAFETY: the stand-in takes the guest RDRAM.
+    unsafe { recomp_send_si_message(mem.as_ptr()) }
 }
 
 /// Shows `message` and exits, as `ULTRAMODERN_QUICK_EXIT` does.

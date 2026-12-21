@@ -485,6 +485,17 @@ Notes:
     Not covered: the RSP task thread reads its task when it runs, not when it is submitted,
     and the test never changes a task in between (that would race).
     That completes the scheduler core (step 4).
+  - Step 5a (2026-12-21): controllers and rumble (librecomp's `cont.cpp`, ultramodern's
+    `input.cpp`) are in `recomp-runtime/src/cont.rs`. The game's input callbacks stay C++
+    (`recomp_input_*` in `runtime.patch`). Owning the input path in Rust is the hook for
+    input recording, replay and netplay (the Gauntlet multiplayer goal).
+    Kept as in the C++, with fixes to follow: the connected-port bit pattern holds only the
+    last connected port (`=` for `|=`), and a pad that doesn't answer keeps its old guest data,
+    `err_no` included. With fewer than four channels set, the C++ copies uninitialized stack
+    memory for the others; Rust leaves them alone.
+    `recomp-runtime-ctest`'s `cont` test makes 30,000 random calls of all 13 exports against
+    verbatim copies, changing the four ports' answers between calls; registers, guest memory,
+    SI messages and every callback call must match. Each of seven planted bugs fails it.
 - At the end, switch the build so Cargo hosts it (see Layout).
 
 ### Phase 6 (optional): generating Rust instead of C

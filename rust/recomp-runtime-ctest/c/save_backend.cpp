@@ -65,6 +65,9 @@ void save_clear(uint32_t start, uint32_t size, char value) {
     std::fill_n(reference.buffer.begin() + start, size, value);
 }
 s32 ref_osSendMesg(uint8_t*, int32_t mq, int32_t msg, s32 flag) { return send(reference, mq, msg, flag); }
+// The SI message (ultramodern::send_si_message) is logged as a send to this stand-in queue.
+constexpr int32_t si_message_queue = 0x7FFF5151;
+void ctest_reference_send_si(uint8_t*) { send(reference, si_message_queue, 0, 0); }
 
 extern "C" {
     void recomp_save_read(uint8_t* rdram, int32_t address, uint32_t offset, uint32_t count) {
@@ -89,6 +92,7 @@ extern "C" {
         std::abort();
     }
     s32 osSendMesg(uint8_t*, int32_t mq, int32_t msg, s32 flag) { return send(rust, mq, msg, flag); }
+    void recomp_send_si_message(uint8_t*) { send(rust, si_message_queue, 0, 0); }
 
     // Test controls.
     void ctest_set_save_type(uint32_t type) { save_type = type; }

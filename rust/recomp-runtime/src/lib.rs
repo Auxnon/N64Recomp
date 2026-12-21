@@ -9,6 +9,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod cont;
 pub mod cxx;
 pub mod eep;
 pub mod flash;

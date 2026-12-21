@@ -34,6 +34,11 @@ references! {
     ref_osPfsNumFiles ref_osPfsRepairId
     ref___osPiGetAccess ref___osPiRelAccess ref_osCartRomInit ref_osDriveRomInit
     ref_osCreatePiManager ref_osPiStartDma ref_osEPiStartDma ref_osEPiReadIo ref_osPiGetStatus
+    ref_recomp_set_current_frame_poll_id ref_recomp_measure_latency ref_osContInit_recomp
+    ref_osContReset_recomp ref_osContStartReadData_recomp ref_osContGetReadData_recomp
+    ref_osContStartQuery_recomp ref_osContGetQuery_recomp ref_osContSetCh_recomp
+    ref___osMotorAccess_recomp ref_osMotorInit_recomp ref_osMotorStart_recomp
+    ref_osMotorStop_recomp
 }
 
 /// The size of each stand-in save buffer in `c/save_backend.cpp`.

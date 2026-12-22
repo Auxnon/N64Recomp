@@ -187,8 +187,11 @@ pub unsafe extern "C" fn recomp_rs_start_task_threads(rdram: *mut u8, chosen_api
     setup.result
 }
 
-/// `join_event_threads`: the graphics thread, the VI thread, then the RSP task thread.
+/// `join_event_threads`: the graphics thread, the VI thread, then the RSP task thread. The
+/// timer thread is stopped here too, since librecomp frees RDRAM soon after (the C++ leaves
+/// it running).
 #[unsafe(no_mangle)]
 pub extern "C" fn recomp_rs_join_event_threads() {
     TASKS.join(|| super::events::recomp_rs_join_vi_thread());
+    super::timer::TIMERS.stop();
 }

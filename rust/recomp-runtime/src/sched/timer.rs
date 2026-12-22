@@ -16,14 +16,15 @@
 //! stays consistent the two behave the same.
 
 use std::collections::BTreeSet;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use recomp_abi::{Gpr, GuestMemory};
 
 use super::{Ptr, field};
-use crate::sync::BlockingQueue;
+use crate::sync::{BlockingQueue, lock};
 
 /// Guest offsets of `OSTimer` fields. The two `OSTime`s are host-endian `uint64_t`s in the
 /// C++ struct, so in byte-swapped RDRAM their low word comes first (see [`read_host_u64`]).
@@ -140,6 +141,9 @@ pub trait TimerHost: Sync {
 enum Action {
     Add(Ptr),
     Remove(Ptr),
+    /// Ends the thread, before librecomp frees RDRAM (the C++ never stops its timer thread,
+    /// so a timer firing during shutdown reads freed memory).
+    Stop,
 }
 
 /// The clock, and the queue to the timer thread.
@@ -147,6 +151,7 @@ pub struct Timers<H> {
     host: H,
     clock: Clock,
     actions: BlockingQueue<Action>,
+    thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 /// A timer in the active set: (timestamp, address). Timers with the same timestamp fire in
@@ -163,6 +168,7 @@ impl<H: TimerHost> Timers<H> {
             host,
             clock: Clock::new(),
             actions: BlockingQueue::new(),
+            thread: Mutex::new(None),
         }
     }
 
@@ -205,13 +211,24 @@ impl<H: TimerHost> Timers<H> {
     pub fn init(&'static self, mem: &'static GuestMemory<'static>) {
         self.clock.start();
         self.clock.speed_multiplier();
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("Timer Thread".into())
             .spawn(move || self.run(mem))
             .expect("couldn't start the timer thread");
+        *lock(&self.thread) = Some(handle);
     }
 
-    fn process(mem: &GuestMemory, active: &mut BTreeSet<Entry>, action: Action) {
+    /// Ends the timer thread and waits for it; no timer fires after this returns.
+    pub fn stop(&self) {
+        let handle = lock(&self.thread).take();
+        if let Some(handle) = handle {
+            self.actions.push(Action::Stop);
+            let _ = handle.join();
+        }
+    }
+
+    /// Applies `action`; false if it is [`Action::Stop`].
+    fn process(mem: &GuestMemory, active: &mut BTreeSet<Entry>, action: Action) -> bool {
         match action {
             Action::Add(t) => {
                 active.insert(entry(mem, t));
@@ -219,19 +236,25 @@ impl<H: TimerHost> Timers<H> {
             Action::Remove(t) => {
                 active.remove(&entry(mem, t));
             }
+            Action::Stop => return false,
         }
+        true
     }
 
-    /// The timer thread (`timer_thread`).
-    fn run(&self, mem: &GuestMemory) -> ! {
+    /// The timer thread (`timer_thread`), until [`Timers::stop`].
+    fn run(&self, mem: &GuestMemory) {
         let mut active = BTreeSet::new();
         loop {
             while let Some(action) = self.actions.try_pop() {
-                Self::process(mem, &mut active, action);
+                if !Self::process(mem, &mut active, action) {
+                    return;
+                }
             }
             while active.is_empty() {
                 let action = self.actions.pop();
-                Self::process(mem, &mut active, action);
+                if !Self::process(mem, &mut active, action) {
+                    return;
+                }
             }
 
             let (_, addr) = active.pop_first().expect("not empty");
@@ -246,7 +269,9 @@ impl<H: TimerHost> Timers<H> {
                 && let Some(action) = self.actions.pop_timeout(due - now)
             {
                 active.insert(entry(mem, t));
-                Self::process(mem, &mut active, action);
+                if !Self::process(mem, &mut active, action) {
+                    return;
+                }
                 continue;
             }
 

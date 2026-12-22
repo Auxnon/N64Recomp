@@ -319,6 +319,10 @@ fn timers_fire_like_the_cpp() {
             }
         }
     }
+
+    // The timer thread ends on request, with timers still active (the game's shutdown), so
+    // none fires after librecomp frees RDRAM.
+    timers.stop();
 }
 
 #[test]

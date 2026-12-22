@@ -1,6 +1,7 @@
 //! The renderer the graphics thread owns: what ultramodern's `RendererContext` forwards to.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use fast3d::{
     ClearPolicy, Hardware, Microcode, PresentError, PresentTarget, Rdram, Renderer, RendererConfig,
@@ -35,15 +36,22 @@ fn task_address(address: u32) -> u64 {
     u64::from(address & 0x1FFF_FFFF)
 }
 
+/// How long a streamed display list's end (a branch to itself) is waited on before the walk
+/// gives up: far longer than a game takes to write its next commands.
+const STREAM_WAIT: Duration = Duration::from_secs(2);
+
 /// Guest memory plus the VI registers for one call into fast3d.
 pub struct RecompHardware<'m> {
     pub mem: GuestMemory<'m>,
     pub vi: Option<ViRegisters>,
+    /// How long a display list that branches to itself is waited on (zero: not at all); see
+    /// `RecompRdram::streaming`.
+    pub stream_wait: Duration,
 }
 
 impl Hardware for RecompHardware<'_> {
     fn rdram(&self) -> impl Rdram + '_ {
-        RecompRdram::new(self.mem)
+        RecompRdram::new(self.mem).streaming(self.stream_wait)
     }
 
     fn vi(&self) -> Option<ViRegisters> {
@@ -206,15 +214,16 @@ impl Fast3dContext {
     }
 
     pub fn send_dl(&mut self, task: &GfxTask) {
-        if let Some(dump) = &mut self.dump {
-            dump.task(self.frames, self.mem, task);
-        }
         let Some(ucode) = self.microcodes.lookup(self.mem, task) else {
+            if let Some(dump) = &mut self.dump {
+                dump.task(self.frames, self.mem, task);
+            }
             return;
         };
         let hardware = RecompHardware {
             mem: self.mem,
             vi: None,
+            stream_wait: STREAM_WAIT,
         };
         let summary = self.renderer.process_dl(
             &hardware,
@@ -222,6 +231,11 @@ impl Fast3dContext {
             ucode,
             &mut self.diags,
         );
+        // Saved after drawing: a streamed display list is only complete once it has been
+        // walked (see `RecompRdram::read_command`).
+        if let Some(dump) = &mut self.dump {
+            dump.task(self.frames, self.mem, task);
+        }
         if summary.errors > 0
             && let Some(dump) = &mut self.dump
         {
@@ -237,6 +251,7 @@ impl Fast3dContext {
         let hardware = RecompHardware {
             mem: self.mem,
             vi: Some(vi.to_fast3d()),
+            stream_wait: Duration::ZERO,
         };
         if let Some(dump) = &mut self.dump {
             dump.present(self.frames, &vi);

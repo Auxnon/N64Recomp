@@ -15,6 +15,7 @@
 //! addresses at or above `0x81000000`, which would otherwise wrap.
 
 use std::borrow::Cow;
+use std::time::{Duration, Instant};
 
 use fast3d::{Command, DataFormat, Matrix, MemoryError, MemoryErrorKind, Rdram};
 use recomp_abi::{GuestMemory, RDRAM_BASE};
@@ -51,10 +52,14 @@ fn physical(address: u32, mask: u32) -> u64 {
     }
 }
 
+/// F3DEX2's `G_DL` with the branch (no push) flag: `de010000`.
+const G_DL_BRANCH: u32 = 0xDE01_0000;
+
 /// One display-list walk's reader over guest RDRAM, with its own segment table.
 pub struct RecompRdram<'m> {
     mem: GuestMemory<'m>,
     segments: [u32; 16],
+    stream_wait: Duration,
 }
 
 impl<'m> RecompRdram<'m> {
@@ -62,7 +67,32 @@ impl<'m> RecompRdram<'m> {
         Self {
             mem,
             segments: [0; 16],
+            stream_wait: Duration::ZERO,
         }
+    }
+
+    /// Waits up to `wait` at a display list that branches to itself, for a game that streams
+    /// its display list (see [`RecompRdram::read_command`]). Off (zero) by default, for
+    /// readers of memory that doesn't change, such as a dump.
+    pub fn streaming(mut self, wait: Duration) -> Self {
+        self.stream_wait = wait;
+        self
+    }
+
+    /// Whether the command `(w0, w1)` at `address` branches to itself.
+    fn branches_to_self(&self, address: u64, w0: u32, w1: u32) -> bool {
+        w0 == G_DL_BRANCH
+            && self
+                .segmented(u64::from(w1))
+                .is_ok_and(|target| physical(target, RSP_DMA_MASK) == address)
+    }
+
+    fn command_words(&self, address: u64) -> Result<(u32, u32), MemoryError> {
+        let bytes: [u8; 8] = self.bytes(address)?;
+        Ok((
+            u32::from_be_bytes(bytes[..4].try_into().unwrap()),
+            u32::from_be_bytes(bytes[4..].try_into().unwrap()),
+        ))
     }
 
     fn segmented(&self, address: u64) -> Result<u32, MemoryError> {
@@ -126,10 +156,36 @@ impl Rdram for RecompRdram<'_> {
         Ok(physical(self.segmented(address)?, RSP_DMA_MASK))
     }
 
+    /// Reads the command at `address`. A game that streams its display list (Gauntlet
+    /// Legends) submits the task before the list is finished and ends it so far with a
+    /// branch to itself, which the RSP spins on until the CPU overwrites it with more
+    /// commands. With [`RecompRdram::streaming`] on, the walk waits there the same way: until
+    /// the command changes (and reads the same twice, so a command the game is midway through
+    /// writing isn't taken), or the wait runs out and the branch is returned as it is.
     fn read_command(&self, address: u64) -> Result<Command, MemoryError> {
-        let bytes: [u8; 8] = self.bytes(address)?;
-        let w0 = u32::from_be_bytes(bytes[..4].try_into().unwrap());
-        let w1 = u32::from_be_bytes(bytes[4..].try_into().unwrap());
+        let (mut w0, mut w1) = self.command_words(address)?;
+        if !self.stream_wait.is_zero() && self.branches_to_self(address, w0, w1) {
+            let deadline = Instant::now() + self.stream_wait;
+            let mut spins = 0u32;
+            loop {
+                if spins < 64 {
+                    std::thread::yield_now();
+                } else {
+                    std::thread::sleep(Duration::from_micros(20));
+                }
+                spins += 1;
+                let now = self.command_words(address)?;
+                if !self.branches_to_self(address, now.0, now.1) {
+                    std::thread::sleep(Duration::from_micros(5));
+                    if self.command_words(address)? == now {
+                        (w0, w1) = now;
+                        break;
+                    }
+                } else if Instant::now() >= deadline {
+                    break;
+                }
+            }
+        }
         Ok(Command {
             w0,
             w1,
@@ -272,6 +328,55 @@ mod tests {
             rdram.resolve(1 << 32).unwrap_err().kind,
             MemoryErrorKind::AddressOverflow
         );
+    }
+
+    /// Gauntlet Legends' streamed list: the task ends so far at `0x10` with `de010000
+    /// e0000010` (a branch to itself through its TLB-mapped address) until the game writes on.
+    fn streamed_list(words: &[AtomicU32]) -> GuestMemory<'_> {
+        let mem = GuestMemory::new(words);
+        mem.write_u32(RDRAM_BASE + 0x10, G_DL_BRANCH);
+        mem.write_u32(RDRAM_BASE + 0x14, 0xE000_0010);
+        mem
+    }
+
+    #[test]
+    fn a_streamed_list_is_waited_on_until_the_game_writes_more() {
+        let words = memory(8);
+        let mem = streamed_list(&words);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                mem.write_u32(RDRAM_BASE + 0x14, 0);
+                mem.write_u32(RDRAM_BASE + 0x10, 0xDF00_0000);
+            });
+            let rdram = RecompRdram::new(mem).streaming(Duration::from_secs(10));
+            let command = rdram.read_command(0x10).unwrap();
+            assert_eq!((command.w0, command.w1), (0xDF00_0000, 0));
+        });
+    }
+
+    #[test]
+    fn a_streamed_list_is_read_as_it_is_without_streaming_or_after_the_wait() {
+        let words = memory(8);
+        let mem = streamed_list(&words);
+        let command = RecompRdram::new(mem).read_command(0x10).unwrap();
+        assert_eq!((command.w0, command.w1), (G_DL_BRANCH, 0xE000_0010));
+        let start = Instant::now();
+        let command = RecompRdram::new(mem)
+            .streaming(Duration::from_millis(30))
+            .read_command(0x10)
+            .unwrap();
+        assert_eq!((command.w0, command.w1), (G_DL_BRANCH, 0xE000_0010));
+        assert!(start.elapsed() >= Duration::from_millis(30));
+        // A branch elsewhere, or a call (which pushes), isn't waited on.
+        mem.write_u32(RDRAM_BASE + 0x14, 0xE000_0018);
+        let start = Instant::now();
+        let streaming = RecompRdram::new(mem).streaming(Duration::from_secs(10));
+        assert_eq!(streaming.read_command(0x10).unwrap().w1, 0xE000_0018);
+        mem.write_u32(RDRAM_BASE + 0x14, 0xE000_0010);
+        mem.write_u32(RDRAM_BASE + 0x10, 0xDE00_0000);
+        assert_eq!(streaming.read_command(0x10).unwrap().w0, 0xDE00_0000);
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

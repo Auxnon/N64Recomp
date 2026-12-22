@@ -296,6 +296,15 @@ Every phase has an exit check. Don't start the next phase until it passes.
   golden frames match RT64 within tolerance.
 - **Then Gauntlet:** add its microcode, whatever the separate documentation effort finds,
   and repeat the same checks.
+  - (2026-12-22) Gauntlet streams its display list: it submits the graphics task as soon as
+    the list starts and ends it so far with `de010000 <own address>`, a branch to itself that
+    the RSP spins on until the CPU writes more commands over it. A renderer that reads the
+    list straight away walks a half-written list, which produced the "garbage" commands
+    (unknown opcodes `0xB0`/`0x24`/`0x3C`, a nonsense cull range) and RT64's segfault in
+    `drawIndexedTri`. `RecompRdram` now waits at such a branch, as the RSP does (up to 2 s), in
+    the live renderer only; dumps are taken after the walk. With fast3d, Gauntlet's
+    controller-pak warning screen renders with no errors. RT64 still has the bug: its
+    integration would need the same wait.
 
 ### Phase 3: closing fast3d's gaps, upstream first (ongoing)
 

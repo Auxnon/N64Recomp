@@ -12,6 +12,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU32;
+use std::time::Duration;
 
 use fast3d::{ClearPolicy, PresentTarget, Renderer, RendererConfig};
 use recomp_abi::GuestMemory;
@@ -216,7 +217,11 @@ fn main() {
             let Some(ucode) = microcodes.lookup(mem, task) else {
                 continue;
             };
-            let hardware = RecompHardware { mem, vi: None };
+            let hardware = RecompHardware {
+                mem,
+                vi: None,
+                stream_wait: Duration::ZERO,
+            };
             let summary = renderer.process_dl(
                 &hardware,
                 u64::from(task.data_ptr & 0x1FFF_FFFF),
@@ -235,7 +240,11 @@ fn main() {
             println!("frame {}: {vi:x?} -> {:x?}", frame.number, vi.to_fast3d());
             vi.to_fast3d()
         });
-        let hardware = RecompHardware { mem, vi };
+        let hardware = RecompHardware {
+            mem,
+            vi,
+            stream_wait: Duration::ZERO,
+        };
         let pixels = read_back(&mut renderer, width, height, |r, view| {
             r.present_to(&hardware, view)
         });

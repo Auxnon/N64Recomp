@@ -7,7 +7,7 @@
 //! (default 30), for a moment that's hard to time by frame number.
 //! `RECOMP_RENDER_DUMP_ON_ERROR=<n>` saves the first `n` tasks that report errors, for a
 //! glitch that happens once. For
-//! each graphics task in a listed frame it writes a snapshot of RDRAM taken while the task is
+//! each graphics task in a listed frame it writes a snapshot of RDRAM taken just after the task is
 //! drawn, and it appends one line per task and one for the VI registers to `frame<N>.txt`:
 //!
 //! ```text

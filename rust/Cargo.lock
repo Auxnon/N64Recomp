@@ -185,7 +185,7 @@ checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
 [[package]]
 name = "fast3d"
 version = "1.0.0"
-source = "git+https://github.com/Auxnon/fast3d-rs?rev=fb1a95e#fb1a95e697ed50a01e0e051bd514fb6d97da788b"
+source = "git+https://github.com/Auxnon/fast3d-rs?rev=f30f2cb#f30f2cbb2cb5fc25e3f2b323fb7eba835a124baf"
 dependencies = [
  "bytemuck",
  "log",
@@ -511,7 +511,7 @@ dependencies = [
 [[package]]
 name = "n64-gbi"
 version = "1.0.0"
-source = "git+https://github.com/Auxnon/fast3d-rs?rev=fb1a95e#fb1a95e697ed50a01e0e051bd514fb6d97da788b"
+source = "git+https://github.com/Auxnon/fast3d-rs?rev=f30f2cb#f30f2cbb2cb5fc25e3f2b323fb7eba835a124baf"
 
 [[package]]
 name = "n64recomp"

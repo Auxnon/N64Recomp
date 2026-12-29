@@ -311,6 +311,15 @@ Every phase has an exit check. Don't start the next phase until it passes.
     strip went missing. fast3d `fb1a95e` writes such an image back to guest memory, converted
     to its guest format, and walks the list again (one GPU stall per image). `RecompRdram`
     opts in with `images_are_memory` and `write_bytes`. MM does no write-backs in its intro.
+  - (2026-12-29) Character select text and button icons were garbled. Two fast3d bugs:
+    - Rectangles sampled at the fragment center, half a texel from the pixel corner where the
+      RDP samples. With bilinear filtering, every 1:1 sprite blended half of the next texel
+      (the next glyph in the font sheet). A bilinear rectangle with whole-texel steps now
+      samples at the corner.
+    - A LoadBlock tile whose row is not a whole TMEM word (the 17-byte CI8 button icons,
+      padded to 24 bytes) took the linear compatibility decode, which assumes packed rows.
+      When the load's DXT matches the tile line, and doesn't match what libultra's `CALC_DXT`
+      gives a packed row, the decode now follows the tile line, as the hardware does.
 
 ### Phase 3: closing fast3d's gaps, upstream first (ongoing)
 

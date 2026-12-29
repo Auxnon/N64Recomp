@@ -10,12 +10,12 @@ rust-version = "1.88"
 
 [dependencies]
 recomp-abi = { path = "../recomp-abi" }
-fast3d = { git = "https://github.com/Auxnon/fast3d-rs", rev = "fb1a95e" }
+fast3d = { git = "https://github.com/Auxnon/fast3d-rs", rev = "f30f2cb" }
 wgpu = "29.0"
 raw-window-handle = "0.6"
 pollster = "0.3"
 log = "0.4"
 
 [dev-dependencies]
-n64-gbi = { git = "https://github.com/Auxnon/fast3d-rs", rev = "fb1a95e" }
+n64-gbi = { git = "https://github.com/Auxnon/fast3d-rs", rev = "f30f2cb" }
 png = "0.18"

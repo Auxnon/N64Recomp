@@ -224,6 +224,18 @@ impl Rdram for RecompRdram<'_> {
         Ok(Cow::Owned(out))
     }
 
+    /// Color images are addresses in guest RDRAM, which the game's CPU code writes too.
+    fn images_are_memory(&self) -> bool {
+        true
+    }
+
+    /// Writes a drawn image back into RDRAM, where the RDP would have left it.
+    fn write_bytes(&self, address: u64, bytes: &[u8]) -> Result<(), MemoryError> {
+        self.check(address, bytes.len() as u64)?;
+        self.mem.write_bytes(RDRAM_BASE + address, bytes);
+        Ok(())
+    }
+
     fn read_matrix(&self, address: u64, format: DataFormat) -> Result<Matrix, MemoryError> {
         if format != DataFormat::Fixed {
             return Err(error(address, 64, MemoryErrorKind::UnsupportedFormat));
@@ -377,6 +389,19 @@ mod tests {
         mem.write_u32(RDRAM_BASE + 0x10, 0xDE00_0000);
         assert_eq!(streaming.read_command(0x10).unwrap().w0, 0xDE00_0000);
         assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn written_back_images_land_in_guest_byte_order_inside_rdram() {
+        let words = memory(2);
+        let rdram = RecompRdram::new(GuestMemory::new(&words));
+        rdram.write_bytes(1, &[0x12, 0x34, 0x56]).unwrap();
+        assert_eq!(rdram.read_bytes(0, 5).unwrap().as_ref(), [0, 0x12, 0x34, 0x56, 0]);
+        assert_eq!(
+            rdram.write_bytes(6, &[0; 4]).unwrap_err().kind,
+            MemoryErrorKind::OutOfBounds
+        );
+        assert_eq!(rdram.read_u16(6), Ok(0), "a refused write changes nothing");
     }
 
     #[test]

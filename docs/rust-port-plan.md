@@ -305,6 +305,12 @@ Every phase has an exit check. Don't start the next phase until it passes.
     the live renderer only; dumps are taken after the walk. With fast3d, Gauntlet's
     controller-pak warning screen renders with no errors. RT64 still has the bug: its
     integration would need the same wait.
+  - (2026-12-29) Character select draws its footer strip into an offscreen image once and
+    copies it to the screen every frame through TMEM (`LoadTile` from `0x401F40`). fast3d keeps
+    drawn images on the GPU, so the loads were refused (about 1,000 errors a second) and the
+    strip went missing. fast3d `fb1a95e` writes such an image back to guest memory, converted
+    to its guest format, and walks the list again (one GPU stall per image). `RecompRdram`
+    opts in with `images_are_memory` and `write_bytes`. MM does no write-backs in its intro.
 
 ### Phase 3: closing fast3d's gaps, upstream first (ongoing)
 

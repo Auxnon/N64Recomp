@@ -46,15 +46,30 @@ const DP_TICKS: u64 = micros(4000);
 /// How long an audio task keeps the RSP.
 const AUDIO_TICKS: u64 = micros(500);
 
+/// Whether the renderer has only a copy of the game's memory, taken when it is given a task (in
+/// a browser). The game adds to a display list after submitting it, so such a renderer gets
+/// tasks once they are done.
+const COPIES_MEMORY: bool = cfg!(feature = "web");
+
+/// A graphics task that hasn't been given to the renderer.
+#[derive(Clone, Copy)]
+struct Waiting {
+    /// Its number.
+    n: u64,
+    task: OsTask,
+    /// Whether to draw all of it, or only what later frames use.
+    whole: bool,
+}
+
 struct State {
     time: VirtualTime,
     /// Graphics tasks submitted.
     tasks: u64,
-    /// How many of those weren't drawn here (not game state). It can be negative, once the
-    /// game has gone back to before tasks that were.
+    /// How many of those weren't drawn here, or not yet (not game state). It can be negative,
+    /// once the game has gone back to before tasks that were.
     undrawn: i64,
-    /// The last of those and its number, until it is done.
-    skipped: Option<(u64, OsTask)>,
+    /// The last of those, until it is done.
+    waiting: Option<Waiting>,
     /// Whether the frame begun last is drawn.
     draw: bool,
     /// The controllers for the current frame, once something has asked or frame 0 has begun.
@@ -113,15 +128,7 @@ fn rom_hash() -> u64 {
 /// What the renderer wants to know of a graphics task.
 #[cfg(feature = "fast3d")]
 pub(crate) fn gfx_task(task: &OsTask) -> recomp_render::context::GfxTask {
-    let w = &task.words;
-    recomp_render::context::GfxTask {
-        ucode: w[4],
-        ucode_size: w[5],
-        ucode_data: w[6],
-        ucode_data_size: w[7],
-        data_ptr: w[12],
-        data_size: w[13],
-    }
+    recomp_render::context::GfxTask::from_os_task(&task.words)
 }
 
 /// Whether the graphics task draws images that later frames may use, as well as the screen. If
@@ -138,7 +145,14 @@ fn draw_only_other_images(mem: &GuestMemory, task: &OsTask) -> bool {
         }
         true
     }
-    #[cfg(not(feature = "fast3d"))]
+    #[cfg(feature = "web")]
+    {
+        // The renderer looks for them.
+        let _ = (mem, task);
+        super::imports::draw_only_other_images();
+        true
+    }
+    #[cfg(not(any(feature = "fast3d", feature = "web")))]
     {
         let _ = (mem, task);
         false
@@ -168,7 +182,7 @@ fn start(config: Config) -> Mutex<State> {
         time,
         tasks: 0,
         undrawn: 0,
-        skipped: None,
+        waiting: None,
         draw: session.draws(0),
         pads: None,
         session,
@@ -249,12 +263,20 @@ impl Lockstep {
             let n = state.tasks;
             state.time.schedule(SP_TICKS, Event::Sp);
             state.time.schedule(DP_TICKS, Event::Dp(n));
-            if state.draw {
+            let whole = state.draw;
+            if whole && !COPIES_MEMORY {
                 drop(state);
                 TASKS.draw(copy);
-            } else {
-                state.undrawn += 1;
-                state.skipped = Some((n, copy));
+                return true;
+            }
+            state.undrawn += 1;
+            let task = copy;
+            let before = state.waiting.replace(Waiting { n, task, whole });
+            // Games wait until a task is done, but if this one didn't, it still counts.
+            if let Some(Waiting { task, .. }) = before.filter(|before| before.whole) {
+                state.undrawn -= 1;
+                drop(state);
+                TASKS.draw(task);
             }
         } else {
             // Its output is only seen once it's done, but its inputs are the game's to change
@@ -265,14 +287,16 @@ impl Lockstep {
         true
     }
 
-    /// If graphics task `n` was left out, draws the images in it that later frames use. The game adds to a list after submitting it, so this waits until the task is done.
-    fn draw_for_later(&self, mem: &GuestMemory, n: u64) {
+    /// If graphics task `n`, now done, hasn't been drawn, draws it or, if it was to be left out,
+    /// the images in it that later frames use. (The game adds to a list after submitting it.)
+    fn draw_waiting(&self, mem: &GuestMemory, n: u64) {
         let mut state = lock(self.on());
-        let Some((_, task)) = state.skipped.take_if(|(skipped, _)| *skipped == n) else {
+        let Some(Waiting { task, whole, .. }) = state.waiting.take_if(|task| task.n == n) else {
             return;
         };
         // Drawing it after a newer one would be out of order.
-        if state.tasks == n && state.session.draws_later() && draw_only_other_images(mem, &task) {
+        let for_later = || state.tasks == n && state.session.draws_later();
+        if whole || (for_later() && draw_only_other_images(mem, &task)) {
             state.undrawn -= 1;
             drop(state);
             TASKS.draw(task);
@@ -286,7 +310,7 @@ impl Lockstep {
             Event::Sp => EVENTS.sp_complete(mem),
             Event::Dp(n) => {
                 // The game may reuse the task's memory from here on.
-                self.draw_for_later(mem, n);
+                self.draw_waiting(mem, n);
                 let undrawn = lock(self.on()).undrawn;
                 TASKS.wait_drawn(n.saturating_add_signed(-undrawn));
                 EVENTS.dp_complete(mem);
@@ -313,7 +337,7 @@ impl Lockstep {
             time: &mut state.time,
             tasks: &mut state.tasks,
             undrawn: &mut state.undrawn,
-            skipped: &mut state.skipped,
+            waiting: &mut state.waiting,
         };
         let outcome = state
             .session
@@ -363,7 +387,7 @@ struct Game<'a> {
     time: &'a mut VirtualTime,
     tasks: &'a mut u64,
     undrawn: &'a mut i64,
-    skipped: &'a mut Option<(u64, OsTask)>,
+    waiting: &'a mut Option<Waiting>,
 }
 
 impl Machine for Game<'_> {
@@ -411,7 +435,7 @@ impl Machine for Game<'_> {
         *self.time = time;
         *self.tasks = tasks;
         *self.undrawn = tasks as i64 - drawn as i64;
-        *self.skipped = None;
+        *self.waiting = None;
         Ok(())
     }
 }

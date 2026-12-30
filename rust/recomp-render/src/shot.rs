@@ -6,7 +6,7 @@ use fast3d::Renderer;
 
 /// Renders into a fresh texture of `format` (8-bit RGBA or BGRA, the renderer's own) with
 /// `draw` and reads it back as tightly packed RGBA.
-pub fn read_back(
+pub async fn read_back(
     renderer: &mut Renderer,
     format: wgpu::TextureFormat,
     (width, height): (u32, u32),
@@ -54,10 +54,7 @@ pub fn read_back(
         },
     );
     renderer.queue().submit(Some(encoder.finish()));
-    buffer
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, |r| r.unwrap());
-    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert!(fast3d::map_to_read(&device, &buffer).await, "read the shot");
     let mapped = buffer.slice(..).get_mapped_range();
     let mut out = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height {

@@ -5,6 +5,8 @@ use std::sync::atomic::Ordering;
 
 use recomp_abi::GuestMemory;
 
+#[cfg(feature = "web")]
+pub use super::machine::draw_only_other_images;
 pub use super::machine::{GameRenderer, create_renderer};
 use super::{EXITED, GRAPHICS_SHUTDOWN, ROM, STARTED, functions, game};
 use crate::cxx::sched::SCHEDULER;

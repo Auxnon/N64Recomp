@@ -1,0 +1,70 @@
+// One thread of a game in a browser: a worker that page.mjs starts for it.
+
+import { Files } from './files.mjs';
+import { DRAW, SHOW, TAKEN, SENT } from './renderer-messages.mjs';
+import { wasi } from './wasi.mjs';
+
+onmessage = ({ data }) => {
+    const { module, memory, threads, fileMemory, args, env, start, thread, renderer, sync } = data;
+
+    // Lines are printed whole.
+    const partial = ['', '', ''];
+    const files = new Files(fileMemory, (fd, bytes) => {
+        const lines = (partial[fd] + new TextDecoder().decode(bytes)).split('\n');
+        partial[fd] = lines.pop();
+        for (const line of lines) postMessage({ print: line });
+    });
+    const sleepForever = () => {
+        for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    };
+
+    /** Gives the renderer something to do, and waits until it has taken it: `Renderer` in
+        renderer.mjs says when. */
+    const tell = (kind, words, count, only_other_images, game, bytes) => {
+        const n = Atomics.add(sync, SENT, 1) + 1;
+        renderer.postMessage({
+            kind, n, only_other_images, game, bytes,
+            words: new Uint32Array(memory.buffer, words, count).slice(),
+        });
+        for (let taken; (taken = Atomics.load(sync, TAKEN)) < n;) Atomics.wait(sync, TAKEN, taken);
+    };
+
+    const imports = {
+        ...wasi(memory, {
+            args,
+            env,
+            // The time since `start`, which is before any thread's own.
+            now: () => BigInt(Math.round((performance.timeOrigin - start + performance.now()) * 1e6)),
+            realtime: () => BigInt(Date.now()) * 1_000_000n,
+            random: (bytes) => crypto.getRandomValues(bytes),
+            exit(status) {
+                postMessage({ exit: status });
+                sleepForever();
+            },
+            spawn(argument) {
+                const id = Atomics.add(threads, 0, 1) + 1;
+                postMessage({ start: { id, argument } });
+                return id;
+            },
+            files,
+        }),
+        // What recomp-runtime's `host/web.rs` asks for.
+        recomp: {
+            draw: (task, only_other_images, game, bytes) =>
+                tell(DRAW, task, 16, only_other_images !== 0, game, bytes),
+            show: (vi, game, bytes) => tell(SHOW, vi, 14, false, game, bytes),
+            message(at, bytes) {
+                const text = new Uint8Array(memory.buffer, at, bytes).slice();
+                postMessage({ message: new TextDecoder().decode(text) });
+            },
+        },
+    };
+    const { exports } = new WebAssembly.Instance(module, imports);
+    if (thread) {
+        exports.wasi_thread_start(thread.id, thread.argument);
+    } else {
+        exports._start();
+        postMessage({ exit: 0 });
+    }
+    postMessage({ ended: true });
+};

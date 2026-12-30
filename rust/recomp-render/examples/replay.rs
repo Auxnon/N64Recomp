@@ -184,18 +184,24 @@ fn main() {
             shadow: None,
             commands: &[],
         };
-        let pixels = read_back(&mut renderer, FORMAT, (width, height), |r, view| {
-            r.present_to(&hardware, view)
-        });
+        let pixels = pollster::block_on(read_back(
+            &mut renderer,
+            FORMAT,
+            (width, height),
+            |r, view| r.present_to(&hardware, view),
+        ));
         save_png(
             &dir.join(format!("frame{number}.png")),
             width,
             height,
             &pixels,
         );
-        let pixels = read_back(&mut renderer, FORMAT, (width, height), |r, view| {
-            r.present_last_to(view)
-        });
+        let pixels = pollster::block_on(read_back(
+            &mut renderer,
+            FORMAT,
+            (width, height),
+            |r, view| r.present_last_to(view),
+        ));
         save_png(
             &dir.join(format!("frame{number}_last.png")),
             width,

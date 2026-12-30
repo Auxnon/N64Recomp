@@ -60,6 +60,15 @@ impl Shadow {
         }
     }
 
+    /// Whether [`Self::read`] may differ from memory between these RDRAM offsets.
+    pub fn may_have(&self, start: u64, end: u64) -> bool {
+        let page = |offset: u64| (offset / 4) as usize / PAGE_WORDS;
+        let last = (page(end) + 1).min(self.pages.len());
+        self.pages
+            .get(page(start)..last)
+            .is_some_and(|pages| pages.iter().any(|page| page.get().is_some()))
+    }
+
     /// Forgets the images that the game has written over, wholly or partly. To be called before
     /// each task.
     pub fn forget_overwritten(&self, mem: &GuestMemory) {

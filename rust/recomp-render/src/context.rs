@@ -33,14 +33,33 @@ pub struct GfxTask {
     pub data_size: u32,
 }
 
+impl GfxTask {
+    /// From the 16 words of an `OSTask`.
+    pub fn from_os_task(words: &[u32; 16]) -> Self {
+        Self {
+            ucode: words[4],
+            ucode_size: words[5],
+            ucode_data: words[6],
+            ucode_data_size: words[7],
+            data_ptr: words[12],
+            data_size: words[13],
+        }
+    }
+}
+
 /// A KSEG0/KSEG1 task pointer as an RDRAM offset.
 pub(crate) fn task_address(address: u32) -> u64 {
     u64::from(address & 0x1FFF_FFFF)
 }
 
 /// How long a streamed display list's end (a branch to itself) is waited on before the walk
-/// gives up: far longer than a game takes to write its next commands.
-const STREAM_WAIT: Duration = Duration::from_secs(2);
+/// gives up: far longer than a game takes to write its next commands. In a browser the renderer
+/// has a copy of memory, taken once the list is complete.
+const STREAM_WAIT: Duration = if cfg!(target_family = "wasm") {
+    Duration::ZERO
+} else {
+    Duration::from_secs(2)
+};
 
 /// Guest memory plus the VI registers for one call into fast3d.
 pub struct RecompHardware<'m> {
@@ -84,11 +103,11 @@ impl MicrocodeCache {
                 .ok()
                 .and_then(|data| detect_microcode_from_data(&data));
             match found {
-                Some(ucode) => eprintln!(
+                Some(ucode) => say!(
                     "[fast3d] microcode at {:#010x} (data {:#010x}): {ucode:?}",
                     task.ucode, task.ucode_data
                 ),
-                None => eprintln!(
+                None => say!(
                     "[fast3d] unsupported microcode at {:#010x} (data {:#010x}); its display lists won't be drawn",
                     task.ucode, task.ucode_data
                 ),
@@ -140,6 +159,17 @@ fn alpha_mode(available: &[wgpu::CompositeAlphaMode]) -> wgpu::CompositeAlphaMod
     }
 }
 
+/// For showing what the VI registers select.
+fn screen<'m>(mem: GuestMemory<'m>, shadow: &'m Shadow, vi: ViRegs) -> RecompHardware<'m> {
+    RecompHardware {
+        mem,
+        vi: Some(vi.to_fast3d()),
+        stream_wait: Duration::ZERO,
+        shadow: crate::memory_is_the_games().then_some(shadow),
+        commands: &[],
+    }
+}
+
 pub struct Fast3dContext {
     // Dropped in this order: the renderer (and its surface) before the instance.
     renderer: Renderer,
@@ -156,7 +186,8 @@ pub struct Fast3dContext {
 }
 
 impl Fast3dContext {
-    pub fn new(
+    /// (It only ever waits in a browser, as for the other functions here that are `async`.)
+    pub async fn new(
         instance: wgpu::Instance,
         surface: wgpu::Surface<'static>,
         width: u32,
@@ -164,28 +195,40 @@ impl Fast3dContext {
         mem: GuestMemory<'static>,
     ) -> Result<Self, String> {
         let power_preference = wgpu::PowerPreference::HighPerformance;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        let options = wgpu::RequestAdapterOptions {
             power_preference,
             force_fallback_adapter: false,
             compatible_surface: Some(&surface),
-        }))
-        .map_err(|e| format!("no graphics adapter: {e}"))?;
+        };
+        let adapter = instance
+            .request_adapter(&options)
+            .await
+            .map_err(|e| format!("no graphics adapter: {e}"))?;
         let info = adapter.get_info();
-        eprintln!("[fast3d] adapter: {} ({:?})", info.name, info.backend);
+        say!("[fast3d] adapter: {} ({:?})", info.name, info.backend);
 
         let required_features = adapter.features() & fast3d::OPTIONAL_FEATURES;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let description = wgpu::DeviceDescriptor {
             label: Some("recomp-render"),
             required_features,
             required_limits: wgpu::Limits::default(),
             memory_hints: wgpu::MemoryHints::default(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             trace: wgpu::Trace::Off,
-        }))
-        .map_err(|e| format!("device request failed: {e}"))?;
+        };
+        let (device, queue) = adapter
+            .request_device(&description)
+            .await
+            .map_err(|e| format!("device request failed: {e}"))?;
 
         let caps = surface.get_capabilities(&adapter);
-        let (format, view_formats) = surface_formats(&caps.formats);
+        // A browser lists the one that it needn't convert first.
+        let formats = if cfg!(target_family = "wasm") {
+            caps.formats.get(..1).unwrap_or_default()
+        } else {
+            &caps.formats
+        };
+        let (format, view_formats) = surface_formats(formats);
         let present_mode = present_mode(&caps.present_modes);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -228,7 +271,8 @@ impl Fast3dContext {
         })
     }
 
-    pub fn send_dl(&mut self, task: &GfxTask) {
+    /// Draws a task. Memory must stay as it is until this is done.
+    pub async fn send_dl(&mut self, task: &GfxTask) {
         let instead = crate::scan::take_commands();
         let Some(ucode) = self.microcodes.lookup(self.mem, task) else {
             if let Some(dump) = &mut self.dump {
@@ -247,17 +291,16 @@ impl Fast3dContext {
             shadow,
             commands: instead.as_ref().map_or(&[], |instead| &instead.list),
         };
-        let summary = self.renderer.process_dl(
-            &hardware,
-            match &instead {
-                Some(_) => COMMANDS,
-                None => task_address(task.data_ptr),
-            },
-            ucode,
-            &mut self.diags,
-        );
+        let list = match &instead {
+            Some(_) => COMMANDS,
+            None => task_address(task.data_ptr),
+        };
+        let summary = self
+            .renderer
+            .process_dl_async(&hardware, list, ucode, &mut self.diags)
+            .await;
         for &image in instead.iter().flat_map(|instead| &instead.images) {
-            self.renderer.write_back_image(&hardware, image);
+            self.renderer.write_back_image_async(&hardware, image).await;
         }
         // Saved after drawing: a streamed display list is only complete once it has been
         // walked (see `RecompRdram::read_command`).
@@ -276,28 +319,19 @@ impl Fast3dContext {
             self.renderer.resize(width, height);
             self.size = (width, height);
         }
-        let shadow = crate::memory_is_the_games().then_some(&self.shadow);
-        let hardware = RecompHardware {
-            mem: self.mem,
-            vi: Some(vi.to_fast3d()),
-            stream_wait: Duration::ZERO,
-            shadow,
-            commands: &[],
-        };
+        let hardware = screen(self.mem, &self.shadow, vi);
         if let Some(dump) = &mut self.dump {
             dump.present(self.frames, &vi);
         }
         match self.renderer.present(&hardware) {
             Ok(()) | Err(PresentError::SurfaceLost | PresentError::Timeout) => {}
-            Err(e) => eprintln!("[fast3d] present failed: {e:?}"),
+            Err(e) => say!("[fast3d] present failed: {e:?}"),
         }
         if let Some(path) = self.dump.as_ref().and_then(|dump| dump.shot(self.frames)) {
             let size = (640, 480);
-            let pixels = read_back(&mut self.renderer, self.format, size, |renderer, view| {
-                renderer.present_to(&hardware, view)
-            });
+            let pixels = pollster::block_on(self.picture(vi, size));
             if let Err(e) = save_ppm(&path, size.0, &pixels) {
-                eprintln!("[fast3d] can't write {}: {e}", path.display());
+                say!("[fast3d] can't write {}: {e}", path.display());
             }
         }
         self.renderer.begin_frame();
@@ -305,6 +339,13 @@ impl Fast3dContext {
         if self.frames.is_multiple_of(SUMMARY_INTERVAL) {
             self.diags.summarize();
         }
+    }
+
+    /// What the screen shows with these VI registers, as RGBA.
+    pub async fn picture(&mut self, vi: ViRegs, size: (u32, u32)) -> Vec<u8> {
+        let hardware = screen(self.mem, &self.shadow, vi);
+        let draw = |renderer: &mut Renderer, view: &_| renderer.present_to(&hardware, view);
+        read_back(&mut self.renderer, self.format, size, draw).await
     }
 
     pub fn shutdown(self) {

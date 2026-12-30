@@ -15,8 +15,9 @@
 
 #![deny(unsafe_code)]
 
-pub mod context;
+#[macro_use]
 pub mod diag;
+pub mod context;
 pub mod dump;
 pub mod rdram;
 pub mod scan;
@@ -59,7 +60,7 @@ fn create(
     match try_create(surface, width, height) {
         Ok(()) => true,
         Err(e) => {
-            eprintln!("[fast3d] renderer setup failed: {e}");
+            say!("[fast3d] renderer setup failed: {e}");
             false
         }
     }
@@ -82,7 +83,7 @@ fn try_create(
         .ok_or("RDRAM isn't registered (recomp_abi_install_guest_memory)")?;
     let instance = wgpu::Instance::default();
     let surface = surface(&instance)?;
-    let context = Fast3dContext::new(instance, surface, width, height, *mem)?;
+    let context = pollster::block_on(Fast3dContext::new(instance, surface, width, height, *mem))?;
     CONTEXT.with_borrow_mut(|slot| *slot = Some(context));
     Ok(())
 }
@@ -123,7 +124,7 @@ pub unsafe extern "C" fn recomp_render_fast3d_create(
 pub extern "C" fn recomp_render_fast3d_send_dl(task: GfxTask) {
     CONTEXT.with_borrow_mut(|slot| {
         if let Some(context) = slot {
-            context.send_dl(&task);
+            pollster::block_on(context.send_dl(&task));
         }
     });
 }

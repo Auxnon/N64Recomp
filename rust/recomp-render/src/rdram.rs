@@ -15,6 +15,7 @@
 //! addresses at or above `0x81000000`, which would otherwise wrap.
 
 use std::borrow::Cow;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use fast3d::{Command, DataFormat, Matrix, MemoryError, MemoryErrorKind, Rdram};
@@ -142,7 +143,7 @@ impl<'m> RecompRdram<'m> {
     /// The word holding RDRAM byte `offset`, in guest byte order. The caller has checked bounds.
     fn word_at(&self, offset: u64) -> [u8; 4] {
         let offset = offset & !3;
-        let word = self.mem.read_u32(RDRAM_BASE + offset);
+        let word = self.mem.rdram()[(offset / 4) as usize].load(Ordering::Relaxed);
         match self.shadow {
             None => word,
             Some(shadow) => shadow.read(offset, word),
@@ -159,6 +160,15 @@ impl<'m> RecompRdram<'m> {
 
     /// Copies guest bytes from a checked range, a word at a time.
     fn copy(&self, address: u64, out: &mut [u8]) {
+        let end = address + out.len() as u64;
+        let shadowed = |shadow: &Shadow| shadow.may_have(address, end);
+        if (address | end).is_multiple_of(4) && !self.shadow.is_some_and(shadowed) {
+            let words = &self.mem.rdram()[(address / 4) as usize..(end / 4) as usize];
+            for (out, word) in out.as_chunks_mut().0.iter_mut().zip(words) {
+                *out = word.load(Ordering::Relaxed).to_be_bytes();
+            }
+            return;
+        }
         let mut offset = address;
         let mut filled = 0;
         while filled < out.len() {

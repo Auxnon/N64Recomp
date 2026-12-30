@@ -281,6 +281,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "console_error_panic_hook"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a06aeb73f470f66dcdbf7223caeebb85984942f22f1adb2a088cf9668146bbbc"
+dependencies = [
+ "cfg-if",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -456,13 +466,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "fast3d"
 version = "1.0.0"
-source = "git+https://github.com/Auxnon/fast3d-rs?rev=960dc9e#960dc9e50955aeaa247363d2a14f4e1e5dd02d65"
+source = "git+https://github.com/Auxnon/fast3d-rs?rev=c413d36#c413d36038d0c8080dd7a06c39c8f6add1e4f048"
 dependencies = [
  "bytemuck",
  "log",
@@ -992,7 +1002,7 @@ dependencies = [
 [[package]]
 name = "n64-gbi"
 version = "1.0.0"
-source = "git+https://github.com/Auxnon/fast3d-rs?rev=960dc9e#960dc9e50955aeaa247363d2a14f4e1e5dd02d65"
+source = "git+https://github.com/Auxnon/fast3d-rs?rev=c413d36#c413d36038d0c8080dd7a06c39c8f6add1e4f048"
 
 [[package]]
 name = "n64recomp"
@@ -1737,6 +1747,7 @@ dependencies = [
  "pollster",
  "raw-window-handle",
  "recomp-abi",
+ "web-sys",
  "wgpu",
 ]
 
@@ -1768,6 +1779,19 @@ dependencies = [
  "cpal",
  "gilrs",
  "winit",
+]
+
+[[package]]
+name = "recomp-web"
+version = "0.1.0"
+dependencies = [
+ "console_error_panic_hook",
+ "recomp-abi",
+ "recomp-render",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "wgpu",
 ]
 
 [[package]]
@@ -1850,7 +1874,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2631,7 +2655,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2763,15 +2787,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
 dependencies = [
  "windows-targets",
-]
-
-[[package]]
-name = "windows-sys"
-version = "0.61.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
-dependencies = [
- "windows-link 0.2.1",
 ]
 
 [[package]]

@@ -58,7 +58,7 @@ impl FrameDump {
             .map(|list| parse_frames(&list))
             .unwrap_or_else(|| vec![600]);
         if let Err(e) = fs::create_dir_all(&dir) {
-            eprintln!(
+            say!(
                 "[fast3d] can't create dump directory {}: {e}",
                 dir.display()
             );
@@ -77,7 +77,7 @@ impl FrameDump {
         let shots = std::env::var("RECOMP_RENDER_SHOTS")
             .map(|list| parse_frames(&list))
             .unwrap_or_default();
-        eprintln!(
+        say!(
             "[fast3d] dumping frames {frames:?} to {}; touch {}/{TRIGGER} to dump the next {count}",
             dir.display(),
             dir.display()
@@ -105,7 +105,7 @@ impl FrameDump {
         }
         let _ = fs::remove_file(&trigger);
         let frames = frame + 1..=frame + self.count;
-        eprintln!("[fast3d] dumping frames {frames:?}");
+        say!("[fast3d] dumping frames {frames:?}");
         self.triggered = Some(frames);
     }
 
@@ -117,7 +117,7 @@ impl FrameDump {
             .open(&path)
             .and_then(|mut file| writeln!(file, "{line}"));
         if let Err(e) = result {
-            eprintln!("[fast3d] can't write {}: {e}", path.display());
+            say!("[fast3d] can't write {}: {e}", path.display());
         }
     }
 
@@ -130,7 +130,7 @@ impl FrameDump {
         self.task += 1;
         let path = self.dir.join(format!("frame{frame}_task{k}.rdram"));
         if let Err(e) = fs::write(&path, snapshot(mem)) {
-            eprintln!("[fast3d] can't write {}: {e}", path.display());
+            say!("[fast3d] can't write {}: {e}", path.display());
             return;
         }
         self.append(
@@ -151,7 +151,7 @@ impl FrameDump {
         }
         self.error_budget -= 1;
         self.frames.push(frame);
-        eprintln!("[fast3d] dumping frame {frame}: a task reported errors");
+        say!("[fast3d] dumping frame {frame}: a task reported errors");
         self.task(frame, mem, task);
     }
 
@@ -171,7 +171,7 @@ impl FrameDump {
                 let _ = write!(line, " {value:#x}");
             }
             self.append(frame, &line);
-            eprintln!("[fast3d] dumped frame {frame}");
+            say!("[fast3d] dumped frame {frame}");
         }
         // This frame's tasks have been drawn, so a trigger starts with the next frame.
         self.check_trigger(frame);

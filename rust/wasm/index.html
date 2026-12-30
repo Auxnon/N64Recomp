@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Recompiled game</title>
+<link rel="icon" href="data:,">
+<style>
+    :root { color-scheme: dark; }
+    body { margin: 0; background: #111; color: #ddd; font: 16px/1.5 system-ui, sans-serif; }
+    main { max-width: 36rem; margin: 15vh auto; padding: 0 1rem; }
+    canvas { display: none; position: fixed; inset: 0; margin: auto; }
+    .playing canvas { display: block; }
+    .playing main { display: none; }
+    #message { white-space: pre-wrap; }
+</style>
+<main>
+    <h1></h1>
+    <p>Choose your copy of the game (<code>.z64</code>). It stays on this computer.</p>
+    <p><input type="file" id="rom" accept=".z64" disabled></p>
+    <p id="message" role="status"></p>
+</main>
+<canvas></canvas>
+<script type="module">
+    import { missing, start } from './page.mjs';
+
+    const canvas = document.querySelector('canvas');
+    const say = (text) => {
+        document.body.classList.remove('playing');
+        document.querySelector('#message').textContent = text;
+    };
+    const input = document.querySelector('#rom');
+
+    // As large as fits, in the shape of a television.
+    const fit = () => {
+        const width = Math.min(innerWidth, innerHeight * 4 / 3);
+        canvas.style.width = `${width}px`;
+        canvas.style.height = `${width * 3 / 4}px`;
+        const pixels = Math.round(width * devicePixelRatio);
+        return [pixels, Math.round(pixels * 3 / 4)];
+    };
+
+    // Settings for the game (names in capitals) can be in the address, for tests.
+    const query = [...new URLSearchParams(location.search)];
+    const settings = Object.fromEntries(query.filter(([name]) => /^[A-Z0-9_]+$/.test(name)));
+
+    const { title } = await (await fetch('game.json')).json();
+    document.title = title;
+    document.querySelector('h1').textContent = title;
+    const program = WebAssembly.compileStreaming(fetch('game.wasm'));
+
+    const play = async (rom) => {
+        input.disabled = true;
+        say('Starting…');
+        const [width, height] = fit();
+        Object.assign(canvas, { width, height });
+        const pictures = globalThis.test?.pictures;
+        const printed = [];
+        globalThis.game = await start({
+            program: await program,
+            canvas,
+            files: { '/game.z64': rom },
+            args: ['/game.z64'],
+            env: { HOME: '/', XDG_DATA_HOME: '/data', RECOMP_LOCKSTEP: '1', ...settings },
+            print(line) {
+                console.log(line);
+                printed.push(line);
+            },
+            message: say,
+            exited(status) {
+                // Unless there is a message that says why.
+                if (document.body.classList.contains('playing')) {
+                    say(status === 0 ? 'The game has ended.'
+                        : `The game stopped:\n${printed.slice(-3).join('\n')}`);
+                }
+                globalThis.test?.exited(status);
+            },
+            pictures,
+            picture: (...picture) => globalThis.test.picture(...picture),
+        });
+        say('');
+        document.body.classList.add('playing');
+        addEventListener('resize', () => globalThis.game.resize(...fit()));
+    };
+
+    const problem = await missing();
+    if (problem) {
+        say(problem);
+    } else {
+        input.disabled = false;
+        input.onchange = async () => {
+            try {
+                await play(new Uint8Array(await input.files[0].arrayBuffer()));
+            } catch (e) {
+                say(`The game couldn't be started: ${e.message}`);
+            }
+        };
+    }
+</script>
+</html>

@@ -35,10 +35,12 @@ tlb-stub = []
 # threads.cpp's host threads. Off in recomp-runtime-ctest, which stands in for osSendMesg.
 scheduler = []
 # Everything else a game needs (src/host), for one with no C++ runtime at all. Alone it has no
-# picture, sound or input, as for tests and, so far, for WebAssembly.
+# picture, sound or input, as for tests.
 host = ["scheduler", "dep:libc", "dep:twox-hash"]
 # The same with a window, sound and gamepads.
 desktop = ["host", "fast3d", "dep:recomp-shell"]
+# The same in a browser, which has them in JavaScript (rust/wasm). Lockstep mode only.
+web = ["host"]
 
 # `cargo test -p recomp-runtime --features host --test host`
 [[test]]

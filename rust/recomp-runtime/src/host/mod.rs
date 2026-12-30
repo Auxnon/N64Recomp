@@ -9,14 +9,18 @@
 //! - [`tlb`]: the N64's address translation, as mappings of that memory.
 //! - [`functions`]: finds recompiled functions by address.
 //! - [`libultra`]: the thread, message, video, audio and RSP calls as games make them.
-//! - `machine`: the window, picture, sound and gamepads (feature `desktop`), or none of them.
+//! - `machine`: the window, picture, sound and gamepads (feature `desktop`, or `web`
+//!   in a browser), or none of them.
 //! - `imports`: what `crate::cxx` otherwise gets from C++.
 
 pub(crate) mod imports;
 #[cfg(feature = "desktop")]
 #[path = "desktop.rs"]
 mod machine;
-#[cfg(not(feature = "desktop"))]
+#[cfg(all(feature = "web", not(feature = "desktop")))]
+#[path = "web.rs"]
+mod machine;
+#[cfg(not(any(feature = "desktop", feature = "web")))]
 #[path = "headless.rs"]
 mod machine;
 

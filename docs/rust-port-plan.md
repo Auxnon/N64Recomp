@@ -240,9 +240,10 @@ Which side hosts the build:
    by their C names (`osSendMesg`). No other module touches C. It shrinks as those parts are
    ported.
 6. In `recomp-runtime/src/host/`, for games with no C++: reserving and aliasing the game's memory
-   (`memory.rs`; on WebAssembly `memory_wasm.rs` and `recomp-abi`'s `pages.rs`), and reading the recompiler's function table and answering the calls recompiled
-   code makes with plain C arguments, such as `get_function` (`functions.rs`). A game's own code
-   needs one wrapper more, to call recompiled functions by name.
+   (`memory.rs`; on WebAssembly `memory_wasm.rs` and `recomp-abi`'s `pages.rs`), reading the
+   recompiler's function table and answering the calls recompiled code makes with plain C
+   arguments, such as `get_function` (`functions.rs`), and, in a browser, calling JavaScript
+   (`web.rs`). A game's own code needs one wrapper more, to call recompiled functions by name.
 
 CI fails if `unsafe` appears outside these modules (a grep check plus `forbid` attributes).
 
@@ -590,8 +591,30 @@ So that a friend can join a game of Gauntlet without building anything.
   - **NaN:** its bits differ between x86 and ARM, also in WebAssembly. An instrumented build found
     none in 45,000 frames, nor a conversion that doesn't fit, but those reached only about half
     of the game's float instructions.
-- Still to do: the picture (fast3d on WebGPU or WebGL), the network (WebRTC, as browsers have no
-  UDP), choosing the ROM, input and sound, and the check on return addresses that
+- **Step 2 (2026-12-30): the picture, in Chrome.** The player chooses the ROM on a page, and the
+  game runs and is drawn there. No input, sound or network yet.
+  - `rust/wasm/build.sh` puts a folder together, and `serve.mjs` serves it with the headers that
+    shared memory needs. `page.mjs` starts the game: each thread is a worker (`thread.mjs`), and
+    its files are in shared memory (`files.mjs`).
+  - WebGPU needs wasm-bindgen, which there isn't for WASI. So the renderer is a module of its own,
+    `rust/recomp-web`, in a worker of its own (`renderer.mjs`), with a copy of the game's memory
+    (8 MB, about a millisecond), made for each task. The game adds to a display list after it
+    submits it, so with the feature `web` lockstep mode hands a task over when it is done. Only
+    lockstep mode works in a browser.
+  - A browser can't wait for the GPU, but drawn images have to come back into (the copy of)
+    memory. fast3d's `process_dl_async` awaits them.
+  - **Speed:** at first 12 frames a second. Chrome gives a buffer that is mapped at creation its
+    own memory from the driver, at half a millisecond each; now the queue writes them. With
+    faster TMEM and memory reads, a level could run at 80 to 100 on a GTX 1660, and at the
+    game's own speed it is steady at 60.
+  - **Result:** the same memory as on Linux after each of 5,211 frames, and the same pictures as
+    the desktop game's, to the pixel, in the three frames compared (NVIDIA in both). Tried in
+    Chrome 159 and headless Chromium on Linux only: not in Firefox or Safari, on other systems,
+    nor on other graphics cards.
+  - On Linux, Chrome doesn't use the graphics card for WebGPU by itself: see the README of
+    Gauntlet's repo.
+- Still to do: input and sound, keeping saves, the network (WebRTC, as browsers have no
+  UDP), and the check on return addresses that
   `cxx/state.rs` makes before it takes over another machine's game, which has no counterpart in
   WebAssembly.
 

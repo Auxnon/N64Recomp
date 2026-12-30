@@ -9,6 +9,20 @@ use std::mem::{Discriminant, discriminant};
 
 use fast3d::{DiagKind, DiagSink, Diagnostic};
 
+/// `eprintln!`, but in a browser, which has no stderr, to its console.
+macro_rules! say {
+    ($($text:tt)*) => {
+        $crate::diag::print(&format!($($text)*))
+    };
+}
+
+pub(crate) fn print(text: &str) {
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+    eprintln!("{text}");
+    #[cfg(all(target_family = "wasm", target_os = "unknown"))]
+    web_sys::console::log_1(&text.into());
+}
+
 /// How many of each kind are printed in full.
 const PRINT_FIRST: u64 = 3;
 
@@ -71,7 +85,7 @@ impl DiagLog {
                 .iter()
                 .map(|(name, n)| format!("{name} x{n}"))
                 .collect();
-            eprintln!("[fast3d] diagnostics so far: {}", list.join(", "));
+            say!("[fast3d] diagnostics so far: {}", list.join(", "));
         }
     }
 }
@@ -82,7 +96,7 @@ impl DiagSink for DiagLog {
         let entry = self.entry(&diag.kind);
         entry.count += 1;
         if verbose || entry.count <= PRINT_FIRST {
-            eprintln!(
+            say!(
                 "[fast3d] {:?} at {:#x}: {:?}",
                 diag.kind.severity(),
                 diag.at,
@@ -102,7 +116,7 @@ impl log::Log for StderrLogger {
 
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
-            eprintln!(
+            say!(
                 "[{}] {}: {}",
                 record.target(),
                 record.level(),

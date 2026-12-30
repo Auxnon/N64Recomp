@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["recomp-abi", "recomp-abi-ctest", "recomp-runtime-ctest", "recomp-core", "recomp-core-ctest", "recomp-runtime", "rsp-recomp", "n64recomp", "recomp-render", "recomp-lockstep", "recomp-shell"]
+members = ["recomp-abi", "recomp-abi-ctest", "recomp-runtime-ctest", "recomp-core", "recomp-core-ctest", "recomp-runtime", "rsp-recomp", "n64recomp", "recomp-render", "recomp-lockstep", "recomp-shell", "recomp-web"]
 
 [workspace.package]
 edition = "2024"

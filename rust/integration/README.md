@@ -112,18 +112,22 @@ What to expect:
 ### Gauntlet Legends
 
 [gauntlet-legends-recomp](https://github.com/Auxnon/gauntlet-legends-recomp) (expected at
-`../gauntlet-legends-recomp`) always uses the Rust runtime and fast3d, and pins the same
-N64ModernRuntime commit as Zelda64Recomp, so only the runtime needs its patch:
+`../gauntlet-legends-recomp`) needs nothing from this folder: it is a cargo program on
+`recomp-runtime` with the `host` feature, which replaces the last of N64ModernRuntime for a game
+with neither mods nor menus. `cargo build --release` there also compiles the game's recompiled C.
 
-```sh
-cd ../gauntlet-legends-recomp
-git -C lib/N64ModernRuntime apply ../../../n64recomp/rust/integration/runtime.patch
-CC=clang CXX=clang++ cmake -S . -B build-fast3d -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build build-fast3d -j6
-./build-fast3d/GauntletRecompiled ../gauntlet-legends/files/baserom.z64
-```
+A game like it has:
 
-It has neither SDL nor RT64 nor mods:
+- a `build.rs` that compiles `RecompiledFuncs/*.c` together with
+  `rust/recomp-runtime/c/sections.c`, with `rust/recomp-runtime/include` and this repo's
+  `include` as include folders;
+- a `main` that fills in a `recomp_runtime::host::Game` (its entry point, save type,
+  controllers and RSP tasks) and calls `recomp_runtime::host::run`.
+
+`RECOMP_LOG_TLB=1` prints what such a game maps with the TLB. Gauntlet's microcode identifies as
+`F3DEX fifo 2.06`, which fast3d runs as F3DEX2.
+
+Its older C++ build is still there to compare with, and is described in its README:
 
 - `RECOMP_RUST_SHELL` puts `rust/recomp-shell` in the Rust library: the window and keyboard
   (winit), gamepads (gilrs) and sound (cpal), which the game's `main.cpp` calls through
@@ -131,11 +135,8 @@ It has neither SDL nor RT64 nor mods:
   `cargo run -p recomp-shell --example shell` shows what a gamepad does.
 - `RECOMP_MODS=OFF` (an option `runtime.patch` adds to librecomp, on by default) leaves out
   loading mods, and with it N64Recomp's live recompiler.
-
-Gauntlet starts itself from its VI callback, so nothing waits for the first screen update.
-It emulates the TLB in `src/tlb.cpp`, which defines `osUnmapTLBAll`, so it sets
-`RECOMP_RUST_TLB_STUB` off and the Rust runtime leaves its empty one out.
-Its microcode identifies as `F3DEX fifo 2.06`, which fast3d runs as F3DEX2.
+- It emulates the TLB in `src/tlb.cpp`, which defines `osUnmapTLBAll`, so it sets
+  `RECOMP_RUST_TLB_STUB` off and the Rust runtime leaves its empty one out.
 
 It can be played online with `--host` and `--join` (see its README, and
 [docs/lockstep.md](../../docs/lockstep.md) for how that works).

@@ -31,7 +31,7 @@ use crate::sync::{Semaphore, lock};
 /// Each game thread's stack. Recompiled code can nest deeply with large frames; the C++'s
 /// `std::thread`s get the platform default, 8 MiB on Linux (glibc follows `ulimit -s`) and
 /// 1 MiB on Windows, where Rust's default is 2 MiB. 8 MiB covers both.
-const GAME_THREAD_STACK: usize = 8 * 1024 * 1024;
+pub const GAME_THREAD_STACK: usize = 8 * 1024 * 1024;
 
 /// The panic payload that ends a game thread (`ultramodern::thread_terminated`).
 #[derive(Debug)]

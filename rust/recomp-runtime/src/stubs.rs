@@ -31,10 +31,10 @@ recomp_export! {
     fn osVoiceClearDictionary_recomp(_mem: &GuestMemory, _ctx: &mut RecompContext) {}
 }
 
-#[cfg(feature = "tlb-stub")]
+#[cfg(all(feature = "tlb-stub", not(feature = "host")))]
 recomp_export! {
     /// Games that don't use the TLB never map anything, so there's nothing to unmap. A game
     /// that emulates the TLB (Gauntlet Legends) defines its own and builds this crate without
-    /// the `tlb-stub` feature.
+    /// the `tlb-stub` feature. With the `host` feature the runtime emulates it.
     fn osUnmapTLBAll_recomp(_mem: &GuestMemory, _ctx: &mut RecompContext) {}
 }

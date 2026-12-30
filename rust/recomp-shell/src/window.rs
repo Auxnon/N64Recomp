@@ -4,6 +4,8 @@
 //! [`poll`] about every millisecond; winit's `pump_events` is made for that.
 
 use std::cell::RefCell;
+use std::ffi::OsString;
+use std::os::unix::fs::FileTypeExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -12,6 +14,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
+pub use winit::keyboard::KeyCode;
 use winit::keyboard::PhysicalKey;
 use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
 use winit::platform::{wayland, x11};
@@ -148,8 +151,28 @@ thread_local! {
     static MAIN: RefCell<Option<Main>> = const { RefCell::new(None) };
 }
 
+/// Where Wayland is, if `WAYLAND_DISPLAY` doesn't say: started from ssh or some editors' terminals
+/// a program doesn't get it, though a desktop may be running. The first `wayland-<n>` socket.
+fn missing_wayland_display() -> Option<OsString> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return None;
+    }
+    let sockets = std::fs::read_dir(std::env::var_os("XDG_RUNTIME_DIR")?).ok()?;
+    sockets
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_socket()))
+        .map(|entry| entry.file_name())
+        .filter(|name| is_wayland_display(&name.to_string_lossy()))
+        .min()
+}
+
+fn is_wayland_display(name: &str) -> bool {
+    let number = name.strip_prefix("wayland-");
+    number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Opens the window, of this size in the desktop's units. Once per program, from the main
-/// thread. `app_id` is the name the desktop knows the program by.
+/// thread and before it starts others. `app_id` is the name the desktop knows the program by.
 pub fn open(
     title: &str,
     app_id: &str,
@@ -161,6 +184,20 @@ pub fn open(
         System::Any => System::parse(&std::env::var("RECOMP_WINDOW_SYSTEM").unwrap_or_default())?,
         chosen => chosen,
     };
+    if system != System::X11
+        && let Some(name) = missing_wayland_display()
+    {
+        eprintln!(
+            "[window] WAYLAND_DISPLAY isn't set; using {}",
+            name.display()
+        );
+        #[allow(unsafe_code)]
+        // SAFETY: no other thread reads the environment meanwhile: this is documented to be
+        // called before there are any.
+        unsafe {
+            std::env::set_var("WAYLAND_DISPLAY", name);
+        }
+    }
     let mut builder = EventLoop::builder();
     match system {
         System::Any => {}
@@ -221,6 +258,13 @@ mod tests {
     fn size_is_kept_whole() {
         set_size(PhysicalSize::new(1280, 960));
         assert_eq!(size(), (1280, 960));
+    }
+
+    #[test]
+    fn wayland_displays_are_told_from_their_lock_files() {
+        assert!(is_wayland_display("wayland-0") && is_wayland_display("wayland-12"));
+        assert!(!is_wayland_display("wayland-1.lock") && !is_wayland_display("wayland-"));
+        assert!(!is_wayland_display("bus"));
     }
 
     #[test]

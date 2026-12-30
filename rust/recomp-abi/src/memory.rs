@@ -24,7 +24,7 @@ compile_error!("recompiled code and its RDRAM layout require a little-endian hos
 pub const RDRAM_BASE: Gpr = 0xFFFF_FFFF_8000_0000;
 
 /// Sign-extends a 32-bit guest address to the 64-bit form held in registers.
-pub fn sign_extend(addr: u32) -> Gpr {
+pub const fn sign_extend(addr: u32) -> Gpr {
     addr as i32 as i64 as u64
 }
 

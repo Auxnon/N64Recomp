@@ -110,22 +110,27 @@ fn rom_hash() -> u64 {
     })
 }
 
+/// What the renderer wants to know of a graphics task.
+#[cfg(feature = "fast3d")]
+pub(crate) fn gfx_task(task: &OsTask) -> recomp_render::context::GfxTask {
+    let w = &task.words;
+    recomp_render::context::GfxTask {
+        ucode: w[4],
+        ucode_size: w[5],
+        ucode_data: w[6],
+        ucode_data_size: w[7],
+        data_ptr: w[12],
+        data_size: w[13],
+    }
+}
+
 /// Whether the graphics task draws images that later frames may use, as well as the screen. If
 /// so, the renderer draws only those when it is next given a task, which must be this one.
 fn draw_only_other_images(mem: &GuestMemory, task: &OsTask) -> bool {
     #[cfg(feature = "fast3d")]
     {
         use recomp_render::scan::{OtherImages, draw_instead, other_images};
-        let w = &task.words;
-        let task = recomp_render::context::GfxTask {
-            ucode: w[4],
-            ucode_size: w[5],
-            ucode_data: w[6],
-            ucode_data_size: w[7],
-            data_ptr: w[12],
-            data_size: w[13],
-        };
-        match other_images(*mem, &task) {
+        match other_images(*mem, &gfx_task(task)) {
             OtherImages::Nothing => return false,
             OtherImages::Drawn(commands) => draw_instead(commands),
             // All of it, then.
@@ -171,6 +176,12 @@ fn start(config: Config) -> Mutex<State> {
 }
 
 impl Lockstep {
+    /// What to do, instead of what the environment says. Only before the game starts.
+    #[cfg(feature = "host")]
+    pub fn configure(&self, config: Config) {
+        let _ = self.config.set(config.enabled.then_some(config));
+    }
+
     fn state(&self) -> Option<&Mutex<State>> {
         let config = self.config.get_or_init(read_config).as_ref()?;
         Some(self.state.get_or_init(|| start(config.clone())))

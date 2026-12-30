@@ -122,43 +122,53 @@ fn build() -> u64 {
     })
 }
 
+#[cfg(feature = "host")]
+pub use crate::host::tlb::{restore as restore_game, save as save_game};
+#[cfg(not(feature = "host"))]
+pub use game_state::{restore_game, save_game};
+
 /// State the game's own native code keeps outside RDRAM (such as its TLB), if it has any.
-#[derive(Clone, Copy)]
-struct GameState {
-    /// Writes at most `capacity` words and returns how many there are.
-    save: extern "C" fn(out: *mut u64, capacity: usize) -> usize,
-    /// Puts saved words back. False (having changed nothing) if they can't be right.
-    restore: extern "C" fn(words: *const u64, length: usize) -> bool,
-}
+#[cfg(not(feature = "host"))]
+mod game_state {
+    use std::sync::OnceLock;
 
-static GAME_STATE: OnceLock<GameState> = OnceLock::new();
+    #[derive(Clone, Copy)]
+    struct GameState {
+        /// Writes at most `capacity` words and returns how many there are.
+        save: extern "C" fn(out: *mut u64, capacity: usize) -> usize,
+        /// Puts saved words back. False (having changed nothing) if they can't be right.
+        restore: extern "C" fn(words: *const u64, length: usize) -> bool,
+    }
 
-/// For the game to call before it starts: what to save besides RDRAM and the runtime's state.
-/// Both are called at a frame boundary, with no game code running.
-#[unsafe(no_mangle)]
-pub extern "C" fn recomp_lockstep_game_state(
-    save: extern "C" fn(*mut u64, usize) -> usize,
-    restore: extern "C" fn(*const u64, usize) -> bool,
-) {
-    let _ = GAME_STATE.set(GameState { save, restore });
-}
+    static GAME_STATE: OnceLock<GameState> = OnceLock::new();
 
-/// The game's own words; part of what is compared between machines, too.
-pub fn save_game() -> Vec<u64> {
-    let Some(game) = GAME_STATE.get() else {
-        return Vec::new();
-    };
-    let mut out = vec![0; 4096];
-    let length = (game.save)(out.as_mut_ptr(), out.len());
-    assert!(length <= out.len(), "the game's state is too large");
-    out.truncate(length);
-    out
-}
+    /// For the game to call before it starts: what to save besides RDRAM and the runtime's state.
+    /// Both are called at a frame boundary, with no game code running.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn recomp_lockstep_game_state(
+        save: extern "C" fn(*mut u64, usize) -> usize,
+        restore: extern "C" fn(*const u64, usize) -> bool,
+    ) {
+        let _ = GAME_STATE.set(GameState { save, restore });
+    }
 
-pub fn restore_game(words: &[u64]) -> bool {
-    match GAME_STATE.get() {
-        Some(game) => (game.restore)(words.as_ptr(), words.len()),
-        None => words.is_empty(),
+    /// The game's own words; part of what is compared between machines, too.
+    pub fn save_game() -> Vec<u64> {
+        let Some(game) = GAME_STATE.get() else {
+            return Vec::new();
+        };
+        let mut out = vec![0; 4096];
+        let length = (game.save)(out.as_mut_ptr(), out.len());
+        assert!(length <= out.len(), "the game's state is too large");
+        out.truncate(length);
+        out
+    }
+
+    pub fn restore_game(words: &[u64]) -> bool {
+        match GAME_STATE.get() {
+            Some(game) => (game.restore)(words.as_ptr(), words.len()),
+            None => words.is_empty(),
+        }
     }
 }
 

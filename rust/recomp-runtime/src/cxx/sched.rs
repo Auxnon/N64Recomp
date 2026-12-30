@@ -6,32 +6,22 @@
 //! Pausing a game thread can end it (see `sched::threads`): the unwind passes through these
 //! functions, so every one that can reach a wait is `extern "C-unwind"`.
 
-use std::ffi::c_char;
-
 use recomp_abi::export::memory_at;
 use recomp_abi::{GameFn, GuestMemory, RecompContext, RecompFunc};
 
+use super::imports;
 use super::lockstep::LOCKSTEP;
 use super::state;
 use crate::sched::threads::{Platform, Threads, run_entrypoint};
 use crate::sched::{GameEvents, Host, Ptr, Scheduler, Wait, create_mesg_queue};
-
-unsafe extern "C-unwind" {
-    fn recomp_run_thread_function(rdram: *mut u8, entry: i32, sp: i32, arg: i32);
-}
-
-unsafe extern "C" {
-    fn recomp_game_thread_name(rdram: *mut u8, t: i32, out: *mut c_char, capacity: usize) -> usize;
-}
 
 /// librecomp, as the game threads see it.
 pub struct CxxPlatform;
 
 impl Platform for CxxPlatform {
     fn run_thread_function(&self, mem: &GuestMemory, entry: Ptr, sp: Ptr, arg: Ptr) {
-        // SAFETY: librecomp looks up and runs the recompiled function at `entry` on the guest
-        // RDRAM. It may unwind (the thread ending itself).
-        // (`recomp_rs_thread_registers` is called first.)
+        // It may unwind (the thread ending itself). `state::thread_starts` is called first, with
+        // the thread's registers.
         struct Ends(u64);
         impl Drop for Ends {
             fn drop(&mut self) {
@@ -39,18 +29,11 @@ impl Platform for CxxPlatform {
             }
         }
         let _ends = Ends(SCHEDULER.host().current_context(mem));
-        // SAFETY: as above.
-        unsafe { recomp_run_thread_function(mem.as_ptr(), entry, sp, arg) }
+        imports::run_thread_function(mem, entry, sp, arg);
     }
 
     fn game_thread_name(&self, mem: &GuestMemory, t: Ptr) -> String {
-        let mut name = vec![0u8; 64];
-        // SAFETY: copies at most `name.len()` bytes and returns the full length.
-        let len = unsafe {
-            recomp_game_thread_name(mem.as_ptr(), t, name.as_mut_ptr().cast(), name.len())
-        };
-        name.truncate(len.min(64));
-        String::from_utf8_lossy(&name).into_owned()
+        imports::game_thread_name(mem, t)
     }
 
     fn exited(&self) -> bool {

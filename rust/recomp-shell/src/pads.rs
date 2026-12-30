@@ -11,22 +11,37 @@ use gilrs::{Axis, Button, Filter, GamepadId, Gilrs, GilrsBuilder, MappingSource}
 
 pub const PORTS: usize = 4;
 
-/// Bits of [`Pad::buttons`]. The numbers are also in `include/recomp_shell.h`.
-pub const BUTTONS: [(Button, u32); 14] = [
-    (Button::South, 1 << 0),
-    (Button::East, 1 << 1),
-    (Button::West, 1 << 2),
-    (Button::North, 1 << 3),
-    (Button::Start, 1 << 4),
-    (Button::Select, 1 << 5),
-    (Button::LeftTrigger, 1 << 6),
-    (Button::RightTrigger, 1 << 7),
-    (Button::DPadUp, 1 << 8),
-    (Button::DPadDown, 1 << 9),
-    (Button::DPadLeft, 1 << 10),
-    (Button::DPadRight, 1 << 11),
-    (Button::LeftTrigger2, 1 << 12),
-    (Button::RightTrigger2, 1 << 13),
+// Bits of [`Pad::buttons`]. The numbers are also in `include/recomp_shell.h`.
+pub const SOUTH: u32 = 1 << 0;
+pub const EAST: u32 = 1 << 1;
+pub const WEST: u32 = 1 << 2;
+pub const NORTH: u32 = 1 << 3;
+pub const START: u32 = 1 << 4;
+pub const SELECT: u32 = 1 << 5;
+pub const L1: u32 = 1 << 6;
+pub const R1: u32 = 1 << 7;
+pub const UP: u32 = 1 << 8;
+pub const DOWN: u32 = 1 << 9;
+pub const LEFT: u32 = 1 << 10;
+pub const RIGHT: u32 = 1 << 11;
+pub const L2: u32 = 1 << 12;
+pub const R2: u32 = 1 << 13;
+
+const BUTTONS: [(Button, u32); 14] = [
+    (Button::South, SOUTH),
+    (Button::East, EAST),
+    (Button::West, WEST),
+    (Button::North, NORTH),
+    (Button::Start, START),
+    (Button::Select, SELECT),
+    (Button::LeftTrigger, L1),
+    (Button::RightTrigger, R1),
+    (Button::DPadUp, UP),
+    (Button::DPadDown, DOWN),
+    (Button::DPadLeft, LEFT),
+    (Button::DPadRight, RIGHT),
+    (Button::LeftTrigger2, L2),
+    (Button::RightTrigger2, R2),
 ];
 
 /// What is pressed on a gamepad. Sticks go from -1 to 1, right and up being positive.

@@ -12,17 +12,13 @@ use std::time::Duration;
 use recomp_abi::GuestMemory;
 use recomp_abi::export::{guest_memory, memory_at};
 
+use super::imports;
 use super::lockstep::LOCKSTEP;
 use super::sched::SCHEDULER;
 use super::timer::TIMERS;
 use crate::sched::events::{Events, EventsHost, ViRegs};
 use crate::sched::{OS_MESG_NOBLOCK, Ptr};
 use crate::sync::lock;
-
-unsafe extern "C" {
-    fn recomp_events_vi_callback();
-    fn recomp_is_game_started() -> bool;
-}
 
 /// The VI count since the start: a plain `uint64_t total_vis` to librecomp's C++.
 #[unsafe(no_mangle)]
@@ -53,8 +49,7 @@ impl EventsHost for CxxEventsHost {
     }
 
     fn game_started(&self) -> bool {
-        // SAFETY: reads librecomp's game status.
-        unsafe { recomp_is_game_started() }
+        imports::game_started()
     }
 
     fn game_takes_over(&self) -> bool {
@@ -71,8 +66,7 @@ impl EventsHost for CxxEventsHost {
     }
 
     fn vi_callback(&self) {
-        // SAFETY: calls the game's VI callback, if it set one.
-        unsafe { recomp_events_vi_callback() }
+        imports::vi_callback();
     }
 
     fn send_mesg(&self, mem: &GuestMemory, mq: Ptr, msg: i32) -> i32 {

@@ -198,13 +198,16 @@ A Cargo workspace in this repo under `rust/`:
   register mapping, and a C ABI the C++ `RendererContext` shim calls into.
 - `recomp-core` + binaries `n64recomp`, `rsp-recomp`, then `mod-tool`, `mod-merger`,
   `offline-mod-recomp` and `live-recomp` (cranelift in place of sljit).
-- Later: `ultramodern`, `librecomp`.
+- `recomp-runtime`: librecomp and ultramodern. `src/cxx/` joins it to what C++ is left (MM);
+  with the `host` feature there is none (Gauntlet).
+- `recomp-shell`: the window, input and sound.
+- `recomp-lockstep`: deterministic and online play ([lockstep.md](lockstep.md)).
 
 Which side hosts the build:
 - **First:** the C++ CMake app stays the host and links Rust static libraries through
   [Corrosion](https://github.com/corrosion-rs/corrosion). `cbindgen` writes the headers.
 - **Finally (end of phase 5):** Cargo hosts the build and compiles the generated C with the
-  `cc` crate. CMake goes away.
+  `cc` crate. CMake goes away. Gauntlet is there; MM is not.
 
 ### Guest memory
 
@@ -218,8 +221,7 @@ Which side hosts the build:
 - **Remaining caveat:** the C side's stores are still plain stores. That cross-language race
   is the same one every emulator has, and it's documented in one place.
 - **Gauntlet's TLB:** its `0xE0…` pages are memfd aliases of RDRAM inside the 4 GB reservation.
-  `RecompRdram` translates TLB addresses to physical offsets using the same table `tlb.cpp`
-  keeps, instead of relying on the aliases. This translation moves to Rust when `tlb.cpp` does.
+  The runtime makes them (`recomp-runtime/src/host/tlb.rs` and `memory.rs`).
 - Allocation for reference: 512 MB of KSEG0 committed inside a 4 GB reservation. Mod RAM is at
   `0x81000000`. **Masking addresses to 8 MB would be wrong.**
 
@@ -238,6 +240,10 @@ Which side hosts the build:
    forwards into (taking C strings and buffers), plus the libultra functions the C++ calls
    by their C names (`osSendMesg`). No other module touches C. It shrinks as those parts are
    ported.
+6. In `recomp-runtime/src/host/`, for games with no C++: reserving and aliasing the game's memory
+   (`memory.rs`), and reading the recompiler's function table and answering the calls recompiled
+   code makes with plain C arguments, such as `get_function` (`functions.rs`). A game's own code
+   needs one wrapper more, to call recompiled functions by name.
 
 CI fails if `unsafe` appears outside these modules (a grep check plus `forbid` attributes).
 
@@ -543,6 +549,16 @@ Notes:
     build. Keys and focus were tried on a private X server, and a gamepad with `uinput`.
     The entry points return C's `bool` as a byte: rustc 1.99.0 leaves the rest of the byte
     undefined for a Rust `bool` (1.99.1 doesn't).
+  - Step 5c (2026-12-30): Gauntlet is a cargo program with no C++. `recomp-runtime`'s `host`
+    feature (`src/host/`) has what was left of librecomp and ultramodern (startup, the ROM,
+    function lookup, the libultra calls' argument passing) and the TLB emulation; the game's
+    own glue is Rust in its repo, and only the recompiled code is C. MM keeps the C++ runtime:
+    its menus and mods need it. What Rust gets from C++ is in one file, `src/cxx/imports.rs`,
+    and `src/host/imports.rs` has the same functions in Rust. Checked against the C++ build:
+    the same memory for 5,211 frames of the scripted level and the same pictures, the same CPU
+    use, and an online game between the two builds. `tests/host.rs` covers the parts that need
+    no game. Memory can't be compared that way for MM: two runs of one build already differ
+    from the first frames on.
 
 ### Phase 6 (optional): generating Rust instead of C
 

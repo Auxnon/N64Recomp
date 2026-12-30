@@ -8,7 +8,7 @@ use recomp_abi::{Gpr, GuestMemory, RecompContext, recomp_export, reg};
 use crate::cxx;
 use crate::saving::saves;
 
-const ROM_BASE: u32 = 0x1000_0000;
+pub const ROM_BASE: u32 = 0x1000_0000;
 const SRAM_BASE: u32 = 0x0800_0000;
 const DRIVE_BASE: u32 = 0x0600_0000;
 
@@ -36,7 +36,7 @@ fn widen(value: i32) -> Gpr {
 }
 
 /// librecomp's `do_rom_read`: `count` ROM bytes from `physical` to guest memory.
-fn rom_read(mem: &GuestMemory, ram_address: Gpr, physical: u32, count: u32) {
+pub fn rom_read(mem: &GuestMemory, ram_address: Gpr, physical: u32, count: u32) {
     cxx::with_rom(|rom| {
         let start = (physical - ROM_BASE) as usize;
         for (i, &byte) in rom[start..start + count as usize].iter().enumerate() {

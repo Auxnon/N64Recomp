@@ -4,6 +4,9 @@
 //! defined, which removes the C++ definitions this crate replaces. Modules move here one at
 //! a time (docs/rust-port-plan.md, phase 5); everything else stays in C++ until then.
 //!
+//! With the `host` feature there is no C++ left: a game written in Rust calls [`host::run`], and
+//! only its recompiled code is C.
+//!
 //! Besides these exports, the library carries `recomp_abi_install_guest_memory`, which the
 //! C++ runtime calls once RDRAM is mapped.
 
@@ -13,6 +16,8 @@ pub mod cont;
 pub mod cxx;
 pub mod eep;
 pub mod flash;
+#[cfg(feature = "host")]
+pub mod host;
 pub mod math;
 pub mod pak;
 pub mod pi;

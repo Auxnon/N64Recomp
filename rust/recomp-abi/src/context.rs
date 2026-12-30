@@ -94,6 +94,18 @@ pub mod reg {
 }
 
 impl RecompContext {
+    /// Sets where the odd single-precision registers are: with `on` (the status register's FR
+    /// bit), each is a register of its own; without, the upper half of the one before. The
+    /// context must not move after this.
+    pub fn set_float_registers_64(&mut self, on: bool) {
+        self.mips3_float_mode = on.into();
+        self.f_odd = if on {
+            (&raw mut self.f[1]).cast()
+        } else {
+            (&raw mut self.f[0]).cast::<u32>().wrapping_add(1)
+        };
+    }
+
     /// Argument `index` (0-3) as passed in `$a0`-`$a3`.
     ///
     /// Arguments past the fourth live on the guest stack; read those through

@@ -347,6 +347,30 @@ impl<A: Copy + Eq + Hash> Peer<A> {
         Some(frame)
     }
 
+    /// How the connection is, for the player to read; `None` with nobody else there.
+    pub fn status(&self) -> Option<String> {
+        let trip = |trip: &Trip| trip.smooth.map(|(ms, _)| ms.round());
+        let trips = match &self.role {
+            Role::Host(host) => {
+                let mut trips = Vec::new();
+                for client in host.clients.iter().filter(|c| c.start.is_some()) {
+                    trips.push(format!(
+                        "player {}: {} ms",
+                        client.port + 1,
+                        trip(&client.trip)?
+                    ));
+                }
+                trips.join(", ")
+            }
+            Role::Guest(guest) if guest.start.is_some() => {
+                format!("host: {} ms", trip(&guest.trip)?)
+            }
+            _ => String::new(),
+        };
+        let delay = self.delay();
+        (!trips.is_empty()).then(|| format!("{trips}; input delay {delay} frames"))
+    }
+
     /// The ports frame `n` is waiting for.
     pub fn missing(&self, n: u32) -> Vec<usize> {
         let missing = |port: &usize| self.streams[*port].len() <= n as usize;

@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -15,6 +15,8 @@ use crate::input::{Frame, Pad};
 use crate::state::State;
 
 pub const DEFAULT_PORT: u16 = 6464;
+/// How often to say how the connection is.
+const STATUS_EVERY: Duration = Duration::from_secs(30);
 
 /// How to play over the network.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +56,8 @@ struct Shared {
     stop: AtomicBool,
     refused: AtomicBool,
     lag: Option<Lag>,
+    /// ms the game spent waiting for other players since the last status line.
+    waited: AtomicU64,
     held: Mutex<VecDeque<(Instant, Datagram)>>,
     random: RandomState,
 }
@@ -98,6 +102,7 @@ impl Shared {
 
     fn run(&self) {
         let mut buffer = [0; 2048];
+        let mut told = Instant::now();
         while !self.stop.load(Ordering::Relaxed) {
             let received = self.socket.recv_from(&mut buffer);
             let mut out = Vec::new();
@@ -118,6 +123,13 @@ impl Shared {
             let gone = peer.poll(self.now(), news, &mut out);
             for notice in peer.notices() {
                 self.tell(&notice);
+            }
+            if told.elapsed() >= STATUS_EVERY {
+                told = Instant::now();
+                let waited = self.waited.swap(0, Ordering::Relaxed);
+                if let Some(status) = peer.status() {
+                    eprintln!("[net] {status}; waited {waited} ms in the last 30 s");
+                }
             }
             drop(peer);
             self.send(out);
@@ -221,6 +233,7 @@ impl Link {
             stop: AtomicBool::new(false),
             refused: AtomicBool::new(false),
             lag: config.lag,
+            waited: AtomicU64::new(0),
             held: Mutex::new(VecDeque::new()),
             random,
         });
@@ -294,6 +307,8 @@ impl Link {
                 if told {
                     eprintln!("[net] going on");
                 }
+                let waited = since.elapsed().as_millis() as u64;
+                shared.waited.fetch_add(waited, Ordering::Relaxed);
                 return Some(frame);
             }
             if give_up() || self.refused() {

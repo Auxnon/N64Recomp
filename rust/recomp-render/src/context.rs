@@ -237,6 +237,9 @@ impl Fast3dContext {
             return;
         };
         let shadow = crate::memory_is_the_games().then_some(&self.shadow);
+        if let Some(shadow) = shadow {
+            shadow.forget_overwritten(&self.mem);
+        }
         let hardware = RecompHardware {
             mem: self.mem,
             vi: None,

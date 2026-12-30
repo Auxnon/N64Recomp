@@ -413,7 +413,7 @@ fn dump(mem: &GuestMemory, path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::atomic::AtomicU32;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
     use crate::input::Script;
@@ -503,6 +503,74 @@ mod tests {
         for p in [inputs, first, second] {
             std::fs::remove_file(p).unwrap();
         }
+    }
+
+    /// A game that is all in its memory.
+    struct Copied<'a>(&'a GuestMemory<'a>);
+
+    impl Machine for Copied<'_> {
+        fn clock(&self) -> u64 {
+            0
+        }
+        fn save(&mut self, frame: u64) -> Result<State, &'static str> {
+            let memory = self.0.rdram().iter();
+            Ok(State {
+                frame,
+                words: Vec::new(),
+                memory: memory.map(|w| w.load(Ordering::Relaxed)).collect(),
+            })
+        }
+        fn restore(&mut self, state: &State) -> Result<(), &'static str> {
+            for (word, value) in self.0.rdram().iter().zip(&state.memory) {
+                word.store(*value, Ordering::Relaxed);
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn going_back_plays_the_same_frames_again_undrawn_and_records_them_once() {
+        let path = scratch("back");
+        let config = Config {
+            unthrottled: true,
+            record: Some(path.clone()),
+            rollback_test: Some((20, 7)),
+            ..Config::default()
+        };
+        let mem = memory();
+        let mut session = Session::new(config, 1, || 0).unwrap();
+        let (mut n, mut live, mut again) = (0, 0, 0);
+        let mut played: Vec<Frame> = Vec::new();
+        while played.len() < 100 {
+            live += 1;
+            let mut local = [Pad::IDLE; PORTS];
+            local[0].buttons = live;
+            let outcome = session.frame(n, &mem, &mut Copied(&mem), || local, || false);
+            let Outcome::Play { frame, pads } = outcome else {
+                panic!("{outcome:?}");
+            };
+            match played.get(frame as usize) {
+                Some(before) => {
+                    again += 1;
+                    assert_eq!(*before, pads, "frame {frame}");
+                    assert!(!session.draws(frame), "frame {frame}");
+                }
+                None => {
+                    played.push(pads);
+                    assert!(session.draws(frame), "frame {frame}");
+                }
+            }
+            let sum = mem.read_u32(RDRAM_BASE).wrapping_mul(3);
+            mem.write_u32(RDRAM_BASE, sum.wrapping_add(pads[0].buttons.into()));
+            n = frame + 1;
+        }
+        let test = session.rollback.as_ref().unwrap();
+        assert_eq!((test.done, test.refused, test.different), (4, 0, 0));
+        assert_eq!(again, 4 * 7);
+        session.finish();
+        let recorded = read_recording(File::open(&path).unwrap()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(recorded, played);
     }
 
     #[test]

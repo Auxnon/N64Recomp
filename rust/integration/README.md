@@ -111,13 +111,12 @@ What to expect:
 
 ### Gauntlet Legends
 
-`gauntlet-legends-recomp.patch` does the same for the Gauntlet Legends spike
-(`../gauntlet-legends-recomp`, which pins the same N64ModernRuntime commit as Zelda64Recomp):
-the two CMake options, and `gauntlet::create_render_context` returning fast3d when asked.
+[gauntlet-legends-recomp](https://github.com/Auxnon/gauntlet-legends-recomp) (expected at
+`../gauntlet-legends-recomp`) has the two CMake options itself, and pins the same
+N64ModernRuntime commit as Zelda64Recomp, so only the runtime needs its patch:
 
 ```sh
 cd ../gauntlet-legends-recomp
-git apply ../n64recomp/rust/integration/gauntlet-legends-recomp.patch
 git -C lib/N64ModernRuntime apply ../../../n64recomp/rust/integration/runtime.patch
 CC=clang CXX=clang++ cmake -S . -B build-fast3d -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     -DRECOMP_RUST_RUNTIME=ON -DRECOMP_RUST_FAST3D=ON
@@ -126,6 +125,9 @@ RECOMP_RENDERER=fast3d ./build-fast3d/GauntletRecompiled ../gauntlet-legends/fil
 ```
 
 Gauntlet starts itself from its VI callback, so nothing waits for the first screen update.
-It emulates the TLB in `src/tlb.cpp`, which defines `osUnmapTLBAll`, so the patch sets
+It emulates the TLB in `src/tlb.cpp`, which defines `osUnmapTLBAll`, so it sets
 `RECOMP_RUST_TLB_STUB` off and the Rust runtime leaves its empty one out.
 Its microcode identifies as `F3DEX fifo 2.06`, which fast3d runs as F3DEX2.
+
+It can be played online with `--host` and `--join` (see its README, and
+[docs/lockstep.md](../../docs/lockstep.md) for how that works).

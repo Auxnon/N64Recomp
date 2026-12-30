@@ -580,6 +580,97 @@ fn a_machine_out_of_step_takes_over_the_hosts_game() {
     }
 }
 
+/// The host's game may be busy at a frame it is asked to save; another is tried, for as long as
+/// it takes.
+#[test]
+fn a_game_that_cant_be_saved_yet_is_asked_for_again() {
+    let mut w = World::new(3);
+    w.host(LAN);
+    let bad = w.join(LAN, 0);
+    w.machines[0].can_save = false;
+    w.machines[bad].corrupt_from = Some(200);
+    w.run(15_000);
+    assert_eq!(w.machines[bad].wrong, 1);
+    w.machines[0].can_save = true;
+    w.run(4_000);
+    assert_eq!(w.machines[bad].wrong, 0);
+    assert_eq!(w.machines[bad].peer.differs(), None);
+}
+
+/// A saved game goes only to a player in the game who shows its token.
+#[test]
+fn a_saved_game_isnt_sent_to_just_anyone() {
+    let mut w = World::new(4);
+    w.host(LAN);
+    let bad = w.join(LAN, 0);
+    w.machines[bad].corrupt_from = Some(200);
+    w.run(8_000);
+    let Role::Host(host) = &w.machines[0].peer.role else {
+        unreachable!()
+    };
+    let frame = host.kept[0].frame;
+    let token = host.secret.hash_one((bad, host.clients[0].nonce));
+    let now = w.now;
+    let mut ask = |from, token| {
+        let parts = vec![0, 1];
+        let ask = Message::Ask {
+            token,
+            frame,
+            parts,
+        };
+        let mut out = Vec::new();
+        let peer = &mut w.machines[0].peer;
+        peer.receive(from, &ask.to_bytes(), now, &mut out);
+        out.len()
+    };
+    assert_eq!(ask(bad, token), 2);
+    assert_eq!(ask(bad, token ^ 1), 0);
+    assert_eq!(ask(9, token), 0);
+}
+
+/// The frames before a client's start are the host's to fill, even when word of the start comes
+/// before they do.
+#[test]
+fn a_client_waits_for_the_frames_before_its_start() {
+    let mut guest = Peer::join(GAME, 0, 5, FRAME_MS, None);
+    let mut out = Vec::new();
+    let held = Pad {
+        buttons: 7,
+        ..Pad::IDLE
+    };
+    let mut host_says = |guest: &mut Peer<usize>, message: Message| {
+        guest.receive(0, &message.to_bytes(), 1, &mut out);
+    };
+    let welcome = Message::Welcome { nonce: 5, token: 6 };
+    host_says(&mut guest, welcome);
+    let news = |frames: u8| {
+        let idle = Piece {
+            first: 0,
+            runs: vec![(frames, Pad::IDLE)],
+        };
+        Message::Host(FromHost {
+            nonce: 5,
+            stamp: Stamp { sent: 1, echo: 0 },
+            port: 1,
+            start: Some(20),
+            frame: 10,
+            next: 20,
+            others_ms: 0,
+            differs: None,
+            inputs: [idle.clone(), idle.clone(), idle.clone(), idle],
+        })
+    };
+    host_says(&mut guest, news(15));
+    guest.begin(14, held);
+    assert_eq!(guest.inputs(15), None);
+    host_says(&mut guest, news(40));
+    guest.begin(20, held);
+    for n in 0..20 {
+        assert_eq!(guest.inputs(n).unwrap()[1], Pad::IDLE, "frame {n}");
+    }
+    assert_eq!(guest.inputs(20).unwrap()[1], held);
+}
+
 /// Forged messages change nothing; and damaged ones from a player in the game, which can say
 /// anything, break nothing.
 #[test]

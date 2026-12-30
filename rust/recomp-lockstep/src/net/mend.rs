@@ -293,7 +293,8 @@ mod tests {
         mend.save(theirs).unwrap();
         for (head, i, bytes) in [
             (0, 0, &good[..]),
-            (u32::MAX, 0, &good),
+            (u32::MAX - 7, 0, &good),
+            (MAX_HEAD_BYTES as u32 + 8, 0, &good),
             (12, 0, &good),
             (parts.head_bytes(), 0, &good[1..]),
             (parts.head_bytes(), 999, &good),

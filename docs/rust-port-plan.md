@@ -129,6 +129,11 @@ list of places, and every other crate uses `#![forbid(unsafe_code)]`.
     memory (MM's pause anti-aliasing filter; likely the Pictograph Box); no RT64
     reference frames for color checks; graphics settings ignored; Linux only.
 
+- **Lockstep and online play (working, 2026-12-30):** Gauntlet Legends runs the same on every
+  machine from the same inputs, and up to four copies play each other over UDP, joining at any
+  time and recovering from a desync. How it works, how it is checked and what is missing:
+  [lockstep.md](lockstep.md).
+
 ## Target games
 
 1. **Zelda 64 first: proven ground.** [Zelda64Recomp](https://github.com/Zelda64Recomp/Zelda64Recomp)

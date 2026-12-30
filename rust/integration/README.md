@@ -106,7 +106,7 @@ What to expect:
   - `RECOMP_RENDER_LOG=info` (or `debug`, `trace`) shows fast3d's own log.
 - A display list that faults reading memory is dropped whole, so a black or frozen frame
   with `MemoryRead` diagnostics points at an address problem.
-- The window is created by SDL (or recomp-shell, below) on X11 or Wayland. Graphics settings, resolution scaling,
+- The window is created by SDL on X11 or Wayland. Graphics settings, resolution scaling,
   widescreen and frame interpolation are ignored.
 
 ### Gauntlet Legends
@@ -126,17 +126,6 @@ A game like it has:
 
 `RECOMP_LOG_TLB=1` prints what such a game maps with the TLB. Gauntlet's microcode identifies as
 `F3DEX fifo 2.06`, which fast3d runs as F3DEX2.
-
-Its older C++ build is still there to compare with, and is described in its README:
-
-- `RECOMP_RUST_SHELL` puts `rust/recomp-shell` in the Rust library: the window and keyboard
-  (winit), gamepads (gilrs) and sound (cpal), which the game's `main.cpp` calls through
-  `recomp_shell.h`. `ultramodern::renderer::WindowHandle` is then a `RecompShellWindow*`.
-  `cargo run -p recomp-shell --example shell` shows what a gamepad does.
-- `RECOMP_MODS=OFF` (an option `runtime.patch` adds to librecomp, on by default) leaves out
-  loading mods, and with it N64Recomp's live recompiler.
-- It emulates the TLB in `src/tlb.cpp`, which defines `osUnmapTLBAll`, so it sets
-  `RECOMP_RUST_TLB_STUB` off and the Rust runtime leaves its empty one out.
 
 It can be played online with `--host` and `--join` (see its README, and
 [docs/lockstep.md](../../docs/lockstep.md) for how that works).

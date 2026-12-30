@@ -1,6 +1,6 @@
 [package]
 name = "recomp-shell"
-description = "Window, keyboard, gamepads and sound for recompiled games, with C entry points"
+description = "Window, keyboard, gamepads and sound for recompiled games"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

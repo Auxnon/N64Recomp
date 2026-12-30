@@ -11,7 +11,7 @@ use gilrs::{Axis, Button, Filter, GamepadId, Gilrs, GilrsBuilder, MappingSource}
 
 pub const PORTS: usize = 4;
 
-// Bits of [`Pad::buttons`]. The numbers are also in `include/recomp_shell.h`.
+// Bits of [`Pad::buttons`].
 pub const SOUTH: u32 = 1 << 0;
 pub const EAST: u32 = 1 << 1;
 pub const WEST: u32 = 1 << 2;
@@ -45,7 +45,6 @@ const BUTTONS: [(Button, u32); 14] = [
 ];
 
 /// What is pressed on a gamepad. Sticks go from -1 to 1, right and up being positive.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pad {
     pub buttons: u32,
@@ -187,19 +186,5 @@ mod tests {
         assert_eq!(ports.0, [Some(1), Some(2), Some(3), Some(4)]);
         assert_eq!(ports.update(&[1, 2, 4, 5]), [2]);
         assert_eq!(ports.0, [Some(1), Some(2), Some(5), Some(4)]);
-    }
-
-    /// The numbers in `include/recomp_shell.h`.
-    #[test]
-    fn buttons_are_the_headers() {
-        let header = include_str!("../include/recomp_shell.h");
-        let names = [
-            "SOUTH", "EAST", "WEST", "NORTH", "START", "SELECT", "L1", "R1", "UP", "DOWN", "LEFT",
-            "RIGHT", "L2", "R2",
-        ];
-        for (name, (_, bit)) in names.iter().zip(BUTTONS) {
-            let define = format!("#define RECOMP_SHELL_PAD_{name} {bit:#06x}\n");
-            assert!(header.contains(&define), "{define}");
-        }
     }
 }

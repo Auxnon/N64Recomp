@@ -99,28 +99,14 @@ mod tests {
         assert!(!keys.held(79));
     }
 
-    /// The numbers in `include/recomp_shell.h`.
     #[test]
-    fn usages_are_the_headers() {
-        let header = include_str!("../include/recomp_shell.h");
-        for (name, key) in [
-            ("A", KeyCode::KeyA),
-            ("C", KeyCode::KeyC),
-            ("I", KeyCode::KeyI),
-            ("J", KeyCode::KeyJ),
-            ("K", KeyCode::KeyK),
-            ("L", KeyCode::KeyL),
-            ("S", KeyCode::KeyS),
-            ("X", KeyCode::KeyX),
-            ("Z", KeyCode::KeyZ),
-            ("ENTER", KeyCode::Enter),
-            ("RIGHT", KeyCode::ArrowRight),
-            ("LEFT", KeyCode::ArrowLeft),
-            ("DOWN", KeyCode::ArrowDown),
-            ("UP", KeyCode::ArrowUp),
-        ] {
-            let define = format!("#define RECOMP_SHELL_KEY_{name} {}\n", usage(key).unwrap());
-            assert!(header.contains(&define), "{define}");
-        }
+    fn usages_are_usb_numbers() {
+        let keys = [
+            KeyCode::KeyA,
+            KeyCode::KeyZ,
+            KeyCode::Enter,
+            KeyCode::ArrowRight,
+        ];
+        assert_eq!(keys.map(usage), [4, 29, 40, 79].map(Some));
     }
 }

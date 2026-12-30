@@ -234,8 +234,7 @@ Which side hosts the build:
 3. `GameFn::call`: calling an `unsafe extern "C" fn(*mut u8, *mut recomp_context)`
    (`LOOKUP_FUNC` targets, thread entry points).
 4. Creating a wgpu surface from the SDL window's raw handles (not needed with `recomp-shell`).
-5. The C boundary with the runtime still in C++ (`recomp-runtime/src/cxx/`, and
-   `recomp-shell/src/ffi.rs` with the game's `main`), both ways:
+5. The C boundary with the runtime still in C++ (`recomp-runtime/src/cxx/`), both ways:
    one thin safe wrapper per C function Rust calls, and the `recomp_rs_*` entry points C++
    forwards into (taking C strings and buffers), plus the libultra functions the C++ calls
    by their C names (`osSendMesg`). No other module touches C. It shrinks as those parts are
@@ -557,7 +556,8 @@ Notes:
     and `src/host/imports.rs` has the same functions in Rust. Checked against the C++ build:
     the same memory for 5,211 frames of the scripted level and the same pictures, the same CPU
     use, and an online game between the two builds. `tests/host.rs` covers the parts that need
-    no game. Memory can't be compared that way for MM: two runs of one build already differ
+    no game. Its C++ build was then deleted, and with it `recomp-shell`'s C interface.
+    Memory can't be compared that way for MM: two runs of one build already differ
     from the first frames on.
 
 ### Phase 6 (optional): generating Rust instead of C

@@ -32,7 +32,3 @@ pub mod ultra;
 /// static library so the game links one copy of Rust's std.
 #[cfg(feature = "fast3d")]
 pub use recomp_render;
-
-/// The window, input and sound C entry points (`recomp_shell_*`), likewise.
-#[cfg(feature = "shell")]
-pub use recomp_shell;

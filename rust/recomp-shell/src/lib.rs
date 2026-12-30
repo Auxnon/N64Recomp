@@ -1,8 +1,5 @@
 //! The window, keyboard, gamepads and sound of a recompiled game, in place of SDL.
 //!
-//! The game's C++ `main` calls the functions in `include/recomp_shell.h` ([`ffi`]) from
-//! ultramodern's callbacks:
-//!
 //! - [`window`]: the window and the keyboard (winit).
 //! - [`pads`]: up to four gamepads, each on a port (gilrs).
 //! - [`audio`]: sound output (cpal).
@@ -14,7 +11,6 @@
 #![deny(unsafe_code)]
 
 pub mod audio;
-pub mod ffi;
 pub mod keys;
 pub mod message;
 pub mod pads;

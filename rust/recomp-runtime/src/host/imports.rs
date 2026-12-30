@@ -132,10 +132,12 @@ pub struct GameRenderer {
     created: bool,
 }
 
+/// Prints why if it can't.
 pub fn create_renderer() -> GameRenderer {
-    GameRenderer {
-        created: crate::cxx::shell::recomp_render_fast3d_create_in_shell(),
-    }
+    let (width, height) = recomp_shell::window::size();
+    let created = recomp_shell::window::window()
+        .is_some_and(|window| recomp_render::create_on(window.clone(), width, height));
+    GameRenderer { created }
 }
 
 impl Renderer for GameRenderer {

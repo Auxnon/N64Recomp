@@ -13,7 +13,6 @@ set(RECOMP_RUST_TARGET_DIR "${CMAKE_BINARY_DIR}/rust-target")
 set(RECOMP_RUST_LIB "${RECOMP_RUST_TARGET_DIR}/release/librecomp_runtime.a")
 
 option(RECOMP_RUST_FAST3D "Include the fast3d-rs renderer (rust/recomp-render) in the Rust runtime" OFF)
-option(RECOMP_RUST_SHELL "Include the window, input and sound of rust/recomp-shell in the Rust runtime, in place of SDL" OFF)
 # A game that emulates the TLB defines osUnmapTLBAll itself; set this OFF for it, or the
 # runtime's empty one collides with it at link time.
 option(RECOMP_RUST_TLB_STUB "Include the runtime's empty osUnmapTLBAll" ON)
@@ -24,9 +23,6 @@ if (RECOMP_RUST_TLB_STUB)
 endif()
 if (RECOMP_RUST_FAST3D)
     list(APPEND RECOMP_RUST_FEATURE_LIST fast3d)
-endif()
-if (RECOMP_RUST_SHELL)
-    list(APPEND RECOMP_RUST_FEATURE_LIST shell)
 endif()
 list(JOIN RECOMP_RUST_FEATURE_LIST "," RECOMP_RUST_FEATURE_CSV)
 set(RECOMP_RUST_FEATURES --no-default-features --features "${RECOMP_RUST_FEATURE_CSV}")
@@ -42,16 +38,11 @@ add_custom_target(recomp_runtime_cargo
     USES_TERMINAL
 )
 
-# System libraries Rust's std needs (`cargo rustc -- --print native-static-libs`).
-set(RECOMP_RUST_SYSTEM_LIBS pthread dl m gcc_s rt util)
-if (RECOMP_RUST_SHELL)
-    # Sound and gamepads.
-    list(APPEND RECOMP_RUST_SYSTEM_LIBS asound udev)
-endif()
 add_library(recomp_runtime_rs STATIC IMPORTED GLOBAL)
 set_target_properties(recomp_runtime_rs PROPERTIES
     IMPORTED_LOCATION "${RECOMP_RUST_LIB}"
-    INTERFACE_LINK_LIBRARIES "${RECOMP_RUST_SYSTEM_LIBS}"
+    # System libraries Rust's std needs (`cargo rustc -- --print native-static-libs`).
+    INTERFACE_LINK_LIBRARIES "pthread;dl;m;gcc_s;rt;util"
 )
 
 function(recomp_link_rust_runtime librecomp_target)
@@ -62,11 +53,6 @@ function(recomp_link_rust_runtime librecomp_target)
     # threads.cpp.
     target_compile_definitions(ultramodern PRIVATE RECOMP_RUST_RUNTIME)
     target_link_libraries(ultramodern PUBLIC recomp_runtime_rs)
-    if (RECOMP_RUST_SHELL)
-        # Makes ultramodern::renderer::WindowHandle a RecompShellWindow*.
-        target_compile_definitions(ultramodern PUBLIC RECOMP_RUST_SHELL)
-        target_include_directories(ultramodern PUBLIC "${RECOMP_RUST_DIR}/recomp-shell/include")
-    endif()
 endfunction()
 
 # Adds the C++ RendererContext that forwards to fast3d (fast3d_render_context.cpp) to the game

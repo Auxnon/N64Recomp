@@ -26,8 +26,6 @@ twox-hash = { version = "2.1", optional = true, default-features = false, featur
 default = ["tlb-stub", "scheduler"]
 # The fast3d-rs renderer (rust/recomp-render).
 fast3d = ["dep:recomp-render"]
-# The window, keyboard, gamepads and sound (rust/recomp-shell), for a game without SDL.
-shell = ["dep:recomp-shell"]
 # librecomp's empty osUnmapTLBAll. Turn off for a game that defines its own (one that
 # emulates the TLB), or the two definitions collide at link time.
 tlb-stub = []
@@ -35,7 +33,7 @@ tlb-stub = []
 # threads.cpp's host threads. Off in recomp-runtime-ctest, which stands in for osSendMesg.
 scheduler = []
 # Everything else a game needs (src/host), for one with no C++ runtime at all.
-host = ["scheduler", "fast3d", "shell", "dep:libc", "dep:twox-hash"]
+host = ["scheduler", "fast3d", "dep:recomp-shell", "dep:libc", "dep:twox-hash"]
 
 # `cargo test -p recomp-runtime --features host --test host`
 [[test]]

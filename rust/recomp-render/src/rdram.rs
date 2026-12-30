@@ -64,7 +64,12 @@ pub struct RecompRdram<'m> {
     stream_wait: Duration,
     /// Where writes go instead of memory, if anywhere.
     shadow: Option<&'m Shadow>,
+    /// Commands that aren't in memory, at [`COMMANDS`].
+    commands: &'m [(u32, u32)],
 }
+
+/// Where [`RecompRdram::with_commands`] puts them, far past any memory.
+pub const COMMANDS: u64 = 1 << 40;
 
 impl<'m> RecompRdram<'m> {
     pub fn new(mem: GuestMemory<'m>) -> Self {
@@ -73,12 +78,19 @@ impl<'m> RecompRdram<'m> {
             segments: [0; 16],
             stream_wait: Duration::ZERO,
             shadow: None,
+            commands: &[],
         }
     }
 
     /// Keeps writes in `shadow`, and reads them back from there.
     pub fn shadowed(mut self, shadow: Option<&'m Shadow>) -> Self {
         self.shadow = shadow;
+        self
+    }
+
+    /// Has the display list `commands` at [`COMMANDS`].
+    pub fn with_commands(mut self, commands: &'m [(u32, u32)]) -> Self {
+        self.commands = commands;
         self
     }
 
@@ -180,6 +192,17 @@ impl Rdram for RecompRdram<'_> {
     /// the command changes (and reads the same twice, so a command the game is midway through
     /// writing isn't taken), or the wait runs out and the branch is returned as it is.
     fn read_command(&self, address: u64) -> Result<Command, MemoryError> {
+        if let Some(offset) = address.checked_sub(COMMANDS) {
+            let &(w0, w1) = self
+                .commands
+                .get((offset / 8) as usize)
+                .ok_or_else(|| error(address, 8, MemoryErrorKind::OutOfBounds))?;
+            return Ok(Command {
+                w0,
+                w1,
+                w1_addr: u64::from(w1),
+            });
+        }
         let (mut w0, mut w1) = self.command_words(address)?;
         if !self.stream_wait.is_zero() && self.branches_to_self(address, w0, w1) {
             let deadline = Instant::now() + self.stream_wait;

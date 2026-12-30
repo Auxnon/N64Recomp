@@ -53,6 +53,8 @@ struct State {
     /// How many of those weren't drawn here (not game state). It can be negative, once the
     /// game has gone back to before tasks that were.
     undrawn: i64,
+    /// The last of those and its number, until it is done.
+    skipped: Option<(u64, OsTask)>,
     /// Whether the frame begun last is drawn.
     draw: bool,
     /// The controllers for the current frame, once something has asked or frame 0 has begun.
@@ -108,6 +110,36 @@ fn rom_hash() -> u64 {
     })
 }
 
+/// Whether the graphics task draws images that later frames may use, as well as the screen. If
+/// so, the renderer draws only those when it is next given a task, which must be this one.
+fn draw_only_other_images(mem: &GuestMemory, task: &OsTask) -> bool {
+    #[cfg(feature = "fast3d")]
+    {
+        use recomp_render::scan::{OtherImages, draw_instead, other_images};
+        let w = &task.words;
+        let task = recomp_render::context::GfxTask {
+            ucode: w[4],
+            ucode_size: w[5],
+            ucode_data: w[6],
+            ucode_data_size: w[7],
+            data_ptr: w[12],
+            data_size: w[13],
+        };
+        match other_images(*mem, &task) {
+            OtherImages::Nothing => return false,
+            OtherImages::Drawn(commands) => draw_instead(commands),
+            // All of it, then.
+            OtherImages::Unknown => {}
+        }
+        true
+    }
+    #[cfg(not(feature = "fast3d"))]
+    {
+        let _ = (mem, task);
+        false
+    }
+}
+
 fn fail(e: &str) -> ! {
     eprintln!("[lockstep] {e}");
     // SAFETY: ends the process.
@@ -131,6 +163,7 @@ fn start(config: Config) -> Mutex<State> {
         time,
         tasks: 0,
         undrawn: 0,
+        skipped: None,
         draw: session.draws(0),
         pads: None,
         session,
@@ -210,6 +243,7 @@ impl Lockstep {
                 TASKS.draw(copy);
             } else {
                 state.undrawn += 1;
+                state.skipped = Some((n, copy));
             }
         } else {
             // Its output is only seen once it's done, but its inputs are the game's to change
@@ -220,6 +254,20 @@ impl Lockstep {
         true
     }
 
+    /// If graphics task `n` was left out, draws the images in it that later frames use. The game adds to a list after submitting it, so this waits until the task is done.
+    fn draw_for_later(&self, mem: &GuestMemory, n: u64) {
+        let mut state = lock(self.on());
+        let Some((_, task)) = state.skipped.take_if(|(skipped, _)| *skipped == n) else {
+            return;
+        };
+        // Drawing it after a newer one would be out of order.
+        if state.tasks == n && state.session.draws_later() && draw_only_other_images(mem, &task) {
+            state.undrawn -= 1;
+            drop(state);
+            TASKS.draw(task);
+        }
+    }
+
     fn run(&self, mem: &GuestMemory, event: Event) {
         self.in_event.store(true, Ordering::Relaxed);
         match event {
@@ -227,6 +275,7 @@ impl Lockstep {
             Event::Sp => EVENTS.sp_complete(mem),
             Event::Dp(n) => {
                 // The game may reuse the task's memory from here on.
+                self.draw_for_later(mem, n);
                 let undrawn = lock(self.on()).undrawn;
                 TASKS.wait_drawn(n.saturating_add_signed(-undrawn));
                 EVENTS.dp_complete(mem);
@@ -253,6 +302,7 @@ impl Lockstep {
             time: &mut state.time,
             tasks: &mut state.tasks,
             undrawn: &mut state.undrawn,
+            skipped: &mut state.skipped,
         };
         let outcome = state
             .session
@@ -302,6 +352,7 @@ struct Game<'a> {
     time: &'a mut VirtualTime,
     tasks: &'a mut u64,
     undrawn: &'a mut i64,
+    skipped: &'a mut Option<(u64, OsTask)>,
 }
 
 impl Machine for Game<'_> {
@@ -349,6 +400,7 @@ impl Machine for Game<'_> {
         *self.time = time;
         *self.tasks = tasks;
         *self.undrawn = tasks as i64 - drawn as i64;
+        *self.skipped = None;
         Ok(())
     }
 }

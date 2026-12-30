@@ -209,6 +209,12 @@ impl Session {
         n >= self.config.draw_from && !self.hurrying
     }
 
+    /// Whether frames after the ones left out now will be drawn, which then need the images
+    /// those would have drawn for them.
+    pub fn draws_later(&self) -> bool {
+        self.config.draw_from != u64::MAX
+    }
+
     /// Frame `n`'s boundary. `game` is the running game, `local` reads this machine's
     /// controllers, and `exiting` ends a wait for other players.
     pub fn frame(

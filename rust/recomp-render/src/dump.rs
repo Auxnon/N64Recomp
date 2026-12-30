@@ -15,6 +15,9 @@
 //! vi <status> <origin> <width> ... (the 14 ViRegs fields)
 //! ```
 //!
+//! `RECOMP_RENDER_SHOTS=<frames>` saves what the running game shows in those frames, as
+//! `shot<N>.ppm`: a replay starts without the images earlier frames drew, so it can look different.
+//!
 //! Snapshots are `frame<N>_task<k>.rdram`, big-endian like real RDRAM, from `0x80000000`.
 
 use std::fmt::Write as _;
@@ -42,6 +45,8 @@ pub struct FrameDump {
     triggered: Option<std::ops::RangeInclusive<u64>>,
     /// Tasks with errors still to save.
     error_budget: u32,
+    /// Frames to save a picture of.
+    shots: Vec<u64>,
 }
 
 impl FrameDump {
@@ -69,6 +74,9 @@ impl FrameDump {
             .and_then(|count| count.parse().ok())
             .unwrap_or(30u64)
             .min(1000);
+        let shots = std::env::var("RECOMP_RENDER_SHOTS")
+            .map(|list| parse_frames(&list))
+            .unwrap_or_default();
         eprintln!(
             "[fast3d] dumping frames {frames:?} to {}; touch {}/{TRIGGER} to dump the next {count}",
             dir.display(),
@@ -81,6 +89,7 @@ impl FrameDump {
             count,
             triggered: None,
             error_budget,
+            shots,
         })
     }
 
@@ -146,6 +155,13 @@ impl FrameDump {
         self.task(frame, mem, task);
     }
 
+    /// Where to save a picture of `frame`, if it is wanted.
+    pub fn shot(&self, frame: u64) -> Option<PathBuf> {
+        self.shots
+            .contains(&frame)
+            .then(|| self.dir.join(format!("shot{frame}.ppm")))
+    }
+
     /// Records the VI registers `frame` was presented with.
     pub fn present(&mut self, frame: u64, vi: &ViRegs) {
         if self.wants(frame) {
@@ -209,6 +225,7 @@ mod tests {
             count: 2,
             triggered: None,
             error_budget: 0,
+            shots: Vec::new(),
         };
         let vi = ViRegs::default();
         dump.present(10, &vi);

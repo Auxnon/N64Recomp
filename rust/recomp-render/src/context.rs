@@ -11,14 +11,15 @@ use recomp_abi::GuestMemory;
 
 use crate::diag::DiagLog;
 use crate::dump::FrameDump;
-use crate::rdram::RecompRdram;
+use crate::rdram::{COMMANDS, RecompRdram};
 use crate::shadow::Shadow;
+use crate::shot::{read_back, save_ppm};
 use crate::vi::ViRegs;
 
 /// How often (in presented frames) to print the diagnostic counts.
 const SUMMARY_INTERVAL: u64 = 600;
 /// The most of `ucode_data` read when looking for the version string.
-const UCODE_DATA_LIMIT: u32 = 0x1000;
+pub(crate) const UCODE_DATA_LIMIT: u32 = 0x1000;
 
 /// The graphics fields of an `OSTask`, as guest addresses.
 #[repr(C)]
@@ -33,7 +34,7 @@ pub struct GfxTask {
 }
 
 /// A KSEG0/KSEG1 task pointer as an RDRAM offset.
-fn task_address(address: u32) -> u64 {
+pub(crate) fn task_address(address: u32) -> u64 {
     u64::from(address & 0x1FFF_FFFF)
 }
 
@@ -50,6 +51,8 @@ pub struct RecompHardware<'m> {
     pub stream_wait: Duration,
     /// Where drawn images go instead of memory, if anywhere.
     pub shadow: Option<&'m Shadow>,
+    /// A display list that isn't in memory (see `RecompRdram::with_commands`).
+    pub commands: &'m [(u32, u32)],
 }
 
 impl Hardware for RecompHardware<'_> {
@@ -57,6 +60,7 @@ impl Hardware for RecompHardware<'_> {
         RecompRdram::new(self.mem)
             .streaming(self.stream_wait)
             .shadowed(self.shadow)
+            .with_commands(self.commands)
     }
 
     fn vi(&self) -> Option<ViRegisters> {
@@ -144,6 +148,8 @@ pub struct Fast3dContext {
     microcodes: MicrocodeCache,
     diags: DiagLog,
     size: (u32, u32),
+    /// What the renderer draws to the window as.
+    format: wgpu::TextureFormat,
     frames: u64,
     dump: Option<FrameDump>,
     shadow: Shadow,
@@ -192,6 +198,7 @@ impl Fast3dContext {
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&device, &config);
+        let format = config.view_formats.first().copied().unwrap_or(format);
 
         let renderer = Renderer::with_device(
             device,
@@ -214,6 +221,7 @@ impl Fast3dContext {
             microcodes: MicrocodeCache::default(),
             diags: DiagLog::new(verbose),
             size: (width, height),
+            format,
             frames: 0,
             dump: FrameDump::from_env(),
             shadow: Shadow::new(mem.len_bytes()),
@@ -221,6 +229,7 @@ impl Fast3dContext {
     }
 
     pub fn send_dl(&mut self, task: &GfxTask) {
+        let instead = crate::scan::take_commands();
         let Some(ucode) = self.microcodes.lookup(self.mem, task) else {
             if let Some(dump) = &mut self.dump {
                 dump.task(self.frames, self.mem, task);
@@ -233,13 +242,20 @@ impl Fast3dContext {
             vi: None,
             stream_wait: STREAM_WAIT,
             shadow,
+            commands: instead.as_ref().map_or(&[], |instead| &instead.list),
         };
         let summary = self.renderer.process_dl(
             &hardware,
-            task_address(task.data_ptr),
+            match &instead {
+                Some(_) => COMMANDS,
+                None => task_address(task.data_ptr),
+            },
             ucode,
             &mut self.diags,
         );
+        for &image in instead.iter().flat_map(|instead| &instead.images) {
+            self.renderer.write_back_image(&hardware, image);
+        }
         // Saved after drawing: a streamed display list is only complete once it has been
         // walked (see `RecompRdram::read_command`).
         if let Some(dump) = &mut self.dump {
@@ -263,6 +279,7 @@ impl Fast3dContext {
             vi: Some(vi.to_fast3d()),
             stream_wait: Duration::ZERO,
             shadow,
+            commands: &[],
         };
         if let Some(dump) = &mut self.dump {
             dump.present(self.frames, &vi);
@@ -270,6 +287,15 @@ impl Fast3dContext {
         match self.renderer.present(&hardware) {
             Ok(()) | Err(PresentError::SurfaceLost | PresentError::Timeout) => {}
             Err(e) => eprintln!("[fast3d] present failed: {e:?}"),
+        }
+        if let Some(path) = self.dump.as_ref().and_then(|dump| dump.shot(self.frames)) {
+            let size = (640, 480);
+            let pixels = read_back(&mut self.renderer, self.format, size, |renderer, view| {
+                renderer.present_to(&hardware, view)
+            });
+            if let Err(e) = save_ppm(&path, size.0, &pixels) {
+                eprintln!("[fast3d] can't write {}: {e}", path.display());
+            }
         }
         self.renderer.begin_frame();
         self.frames += 1;

@@ -19,7 +19,9 @@ pub mod context;
 pub mod diag;
 pub mod dump;
 pub mod rdram;
+pub mod scan;
 pub mod shadow;
+pub mod shot;
 pub mod surface;
 pub mod vi;
 

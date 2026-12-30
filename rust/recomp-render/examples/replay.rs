@@ -18,6 +18,7 @@ use fast3d::{ClearPolicy, PresentTarget, Renderer, RendererConfig};
 use recomp_abi::GuestMemory;
 use recomp_render::context::{GfxTask, MicrocodeCache, RecompHardware};
 use recomp_render::diag::DiagLog;
+use recomp_render::shot::read_back;
 use recomp_render::vi::ViRegs;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -102,72 +103,6 @@ fn save_png(path: &PathBuf, width: u32, height: u32, rgba: &[u8]) {
     println!("wrote {}", path.display());
 }
 
-/// Renders into a fresh texture with `draw` and reads it back as tightly packed RGBA.
-fn read_back(
-    renderer: &mut Renderer,
-    width: u32,
-    height: u32,
-    draw: impl FnOnce(&mut Renderer, &wgpu::TextureView),
-) -> Vec<u8> {
-    let device = renderer.device().clone();
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("replay"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    draw(renderer, &texture.create_view(&Default::default()));
-
-    let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("replay readback"),
-        size: u64::from(row * height),
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(row),
-                rows_per_image: Some(height),
-            },
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
-    renderer.queue().submit(Some(encoder.finish()));
-    buffer
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, |r| r.unwrap());
-    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    let mapped = buffer.slice(..).get_mapped_range();
-    let mut out = Vec::with_capacity((width * height * 4) as usize);
-    for y in 0..height {
-        let start = (y * row) as usize;
-        out.extend_from_slice(&mapped[start..start + (width * 4) as usize]);
-    }
-    // The VI shows color only (the game window asks for an opaque surface), so drop alpha.
-    for pixel in out.as_chunks_mut::<4>().0 {
-        pixel[3] = 0xFF;
-    }
-    out
-}
-
 fn main() {
     let mut args = std::env::args().skip(1);
     let dir = PathBuf::from(args.next().expect("usage: replay <dump dir> [scale]"));
@@ -222,6 +157,7 @@ fn main() {
                 vi: None,
                 stream_wait: Duration::ZERO,
                 shadow: None,
+                commands: &[],
             };
             let summary = renderer.process_dl(
                 &hardware,
@@ -246,8 +182,9 @@ fn main() {
             vi,
             stream_wait: Duration::ZERO,
             shadow: None,
+            commands: &[],
         };
-        let pixels = read_back(&mut renderer, width, height, |r, view| {
+        let pixels = read_back(&mut renderer, FORMAT, (width, height), |r, view| {
             r.present_to(&hardware, view)
         });
         save_png(
@@ -256,7 +193,7 @@ fn main() {
             height,
             &pixels,
         );
-        let pixels = read_back(&mut renderer, width, height, |r, view| {
+        let pixels = read_back(&mut renderer, FORMAT, (width, height), |r, view| {
             r.present_last_to(view)
         });
         save_png(

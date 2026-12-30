@@ -24,6 +24,10 @@ impl<T> BlockingQueue<T> {
         self.available.notify_one();
     }
 
+    pub fn is_empty(&self) -> bool {
+        lock(&self.queue).is_empty()
+    }
+
     pub fn try_pop(&self) -> Option<T> {
         lock(&self.queue).pop_front()
     }

@@ -90,7 +90,7 @@ pub static EVENTS: Events<CxxEventsHost> = Events::new(CxxEventsHost, &total_vis
 static VI_THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 
 /// RDRAM, for the functions libultra gives no RDRAM argument.
-fn memory() -> &'static GuestMemory<'static> {
+pub(super) fn memory() -> &'static GuestMemory<'static> {
     guest_memory().expect("VI function called before install_guest_memory")
 }
 

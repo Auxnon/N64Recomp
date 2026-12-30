@@ -80,6 +80,21 @@ pub trait Host: Sized {
     fn events(&self) -> Option<&dyn GameEvents> {
         None
     }
+    /// This thread is about to wait there, in lockstep mode.
+    fn waits(&self, _mem: &GuestMemory, _wait: Wait) {}
+}
+
+/// Where a game thread waits, with what it still needs once it goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// In `pause_self`, running the events.
+    Events,
+    /// For room in this message queue.
+    Send(Ptr),
+    /// For a message from the first, to store at the second.
+    Receive(Ptr, Ptr),
+    /// Stopped by itself.
+    Stopped,
 }
 
 /// Events on a virtual clock, run by whichever game thread is running.
@@ -212,6 +227,13 @@ impl<H: Host> Scheduler<H> {
         set_state(mem, t, ThreadState::Queued);
     }
 
+    /// Tells the host where this thread waits, if it needs to know.
+    fn waits(&self, mem: &GuestMemory, wait: Wait) {
+        if self.host.events().is_some() {
+            self.host.waits(mem, wait);
+        }
+    }
+
     fn swap_to_thread(&self, mem: &GuestMemory, to: Ptr) {
         let this = self.host.this_thread();
         self.thread_queue_insert(mem, RUNNING_QUEUE, this);
@@ -235,6 +257,7 @@ impl<H: Host> Scheduler<H> {
     /// `pause_self`: forever waits for a message from a host thread, then lets a
     /// higher-priority thread run.
     pub fn pause_self(&self, mem: &GuestMemory) -> ! {
+        self.waits(mem, Wait::Events);
         loop {
             self.yield_self(mem);
         }

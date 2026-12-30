@@ -256,7 +256,7 @@ index 944e9fe..d2017a4 100644
 +
 +#endif
 diff --git a/librecomp/src/recomp.cpp b/librecomp/src/recomp.cpp
-index 8a03dbd..ec3a1fa 100644
+index 8a03dbd..b95af1a 100644
 --- a/librecomp/src/recomp.cpp
 +++ b/librecomp/src/recomp.cpp
 @@ -398,9 +398,14 @@ recomp::RomValidationError recomp::select_rom(const std::filesystem::path& rom_p
@@ -274,7 +274,27 @@ index 8a03dbd..ec3a1fa 100644
  
  enum class StatusReg {
      FR = 0x04000000,
-@@ -478,6 +483,15 @@ void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t ar
+@@ -460,6 +465,11 @@ extern "C" void do_break(uint32_t vram) {
+ std::optional<std::u8string> current_game = std::nullopt;
+ std::atomic<GameStatus> game_status = GameStatus::None;
+ 
++#ifdef RECOMP_RUST_RUNTIME
++// Lockstep mode saves and restores the game's registers (recomp-runtime/src/cxx/state.rs).
++extern "C" void recomp_rs_thread_registers(uint8_t* rdram, recomp_context* ctx);
++#endif
++
+ void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t arg) {
+     auto find_it = game_roms.find(current_game.value());
+     const recomp::GameEntry& game_entry = find_it->second;
+@@ -474,10 +484,23 @@ void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t ar
+         game_entry.thread_create_callback(rdram, &ctx);
+     }
+ 
++#ifdef RECOMP_RUST_RUNTIME
++    recomp_rs_thread_registers(rdram, &ctx);
++#endif
++
+     recomp_func_t* func = get_function(addr);
      func(rdram, &ctx);
  }
  
@@ -290,7 +310,7 @@ index 8a03dbd..ec3a1fa 100644
  void init(uint8_t* rdram, recomp_context* ctx, gpr entrypoint) {
      // Initialize the overlays
      recomp::overlays::init_overlays();
-@@ -683,11 +697,16 @@ bool wait_for_game_started(uint8_t* rdram, recomp_context* context) {
+@@ -683,11 +706,16 @@ bool wait_for_game_started(uint8_t* rdram, recomp_context* context) {
                  save_type = game_entry.save_type;
                  ultramodern::init_saving(rdram);
  
@@ -307,7 +327,7 @@ index 8a03dbd..ec3a1fa 100644
              }
              return true;
  
-@@ -722,6 +741,34 @@ bool recomp::flashram_allowed() {
+@@ -722,6 +750,34 @@ bool recomp::flashram_allowed() {
          save_type == SaveType::AllowAll;
  }
  
@@ -342,7 +362,7 @@ index 8a03dbd..ec3a1fa 100644
  void recomp::start(
      const recomp::Version& version,
      ultramodern::renderer::WindowHandle window_handle,
-@@ -798,6 +845,13 @@ void recomp::start(
+@@ -798,6 +854,13 @@ void recomp::start(
          return;
      }
  

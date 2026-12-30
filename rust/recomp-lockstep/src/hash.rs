@@ -4,7 +4,7 @@
 //! compare pages to find out where. Fast rather than cryptographic: 8 MB takes about a
 //! millisecond, and nobody is trying to fool it.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use recomp_abi::GuestMemory;
 
@@ -42,30 +42,49 @@ pub fn combine(values: impl IntoIterator<Item = u64>) -> u64 {
     finish(lanes)
 }
 
+trait Word {
+    fn get(&self) -> u32;
+}
+
+impl Word for u32 {
+    fn get(&self) -> u32 {
+        *self
+    }
+}
+
+impl Word for AtomicU32 {
+    fn get(&self) -> u32 {
+        self.load(Ordering::Relaxed)
+    }
+}
+
+const PAGE_WORDS: usize = PAGE_BYTES / 4;
+
+fn page<W: Word>(page: &[W; PAGE_WORDS]) -> u64 {
+    let mut lanes = K;
+    for chunk in page.as_chunks::<8>().0 {
+        for (i, (lane, k)) in lanes.iter_mut().zip(K).enumerate() {
+            let (low, high) = (chunk[2 * i].get(), chunk[2 * i + 1].get());
+            *lane = mix(*lane, u64::from(high) << 32 | u64::from(low), k);
+        }
+    }
+    finish(lanes)
+}
+
 /// The hash of each page of the first `bytes` of guest memory.
 pub fn pages(mem: &GuestMemory, bytes: usize) -> Vec<u64> {
     let words = mem.rdram();
-    let (pages, _) = words[..words.len().min(bytes / 4)].as_chunks::<{ PAGE_BYTES / 4 }>();
-    pages
-        .iter()
-        .map(|page| {
-            let mut lanes = K;
-            for chunk in page.as_chunks::<8>().0 {
-                for (i, (lane, k)) in lanes.iter_mut().zip(K).enumerate() {
-                    let [low, high] =
-                        [2 * i, 2 * i + 1].map(|i| u64::from(chunk[i].load(Ordering::Relaxed)));
-                    *lane = mix(*lane, high << 32 | low, k);
-                }
-            }
-            finish(lanes)
-        })
-        .collect()
+    let (pages, _) = words[..words.len().min(bytes / 4)].as_chunks();
+    pages.iter().map(page).collect()
+}
+
+/// As [`pages`], for a copy of guest memory.
+pub fn pages_of(memory: &[u32]) -> Vec<u64> {
+    memory.as_chunks().0.iter().map(page).collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicU32;
-
     use recomp_abi::RDRAM_BASE;
 
     use super::*;
@@ -86,6 +105,16 @@ mod tests {
             mem.write_u32(RDRAM_BASE + 4 * i, 0);
         }
         assert_eq!(pages(&mem, usize::MAX), clean);
+    }
+
+    #[test]
+    fn a_copy_hashes_as_the_memory_does() {
+        let words: Vec<AtomicU32> = (0..3 * PAGE_WORDS as u32).map(AtomicU32::new).collect();
+        let copy: Vec<u32> = (0..3 * PAGE_WORDS as u32).collect();
+        assert_eq!(
+            pages(&GuestMemory::new(&words), usize::MAX),
+            pages_of(&copy)
+        );
     }
 
     #[test]

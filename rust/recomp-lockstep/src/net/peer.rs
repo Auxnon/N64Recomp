@@ -18,14 +18,16 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash, RandomState};
 
+use super::mend::{Mend, Parts};
 use super::wire::{
     FromClient, FromHost, HOST_RUN_SPACE, MAX_RUNS, Message, Piece, RUN_BYTES, Refusal, Stamp,
 };
 use crate::input::{Frame, PORTS, Pad};
+use crate::state::State;
 
 /// Goes into the hello, so machines that would play different games refuse each other. Change
 /// it when the protocol, or anything that times the game, changes.
-pub const VERSION: u64 = 1;
+pub const VERSION: u64 = 2;
 /// Memory hashes are compared at frames that are multiples of this.
 pub const HASH_EVERY: u32 = 60;
 
@@ -45,6 +47,12 @@ const HURRY_UNTIL: f64 = 3.0;
 /// The most an input can be ahead of the host's frame.
 const MAX_AHEAD: u32 = 600;
 const MAX_DELAY: u32 = 30;
+/// How far ahead of now to save the game when out of step: enough for the host to hear of it.
+const SAVE_AHEAD: u32 = 45;
+/// The most saved games the host keeps, and the most it will promise to save.
+const MAX_KEPT: usize = 3;
+/// How long after getting back in step the host's word from before may still arrive.
+const SETTLE_MS: u64 = 3_000;
 /// What a client says before its first memory hash: for a frame that never comes.
 const NO_HASH: (u32, u64) = (u32::MAX, 0);
 
@@ -150,6 +158,9 @@ struct Client<A> {
 struct Host<A> {
     secret: RandomState,
     clients: Vec<Client<A>>,
+    /// Frames clients want the game saved at, and the last ones saved.
+    wanted: Vec<u32>,
+    kept: Vec<Parts>,
 }
 
 struct Guest<A> {
@@ -168,6 +179,9 @@ struct Guest<A> {
     sent: u64,
     hurrying: bool,
     differs: Option<u32>,
+    mend: Option<Box<Mend>>,
+    /// The host's word on a difference is out of date before this time.
+    settled: u64,
 }
 
 enum Role<A> {
@@ -200,6 +214,12 @@ pub enum Notice {
     Differs {
         port: usize,
         frame: u32,
+    },
+    /// This machine took over the host's game from that frame; so many pages of memory
+    /// differed.
+    Mended {
+        frame: u32,
+        pages: usize,
     },
 }
 
@@ -241,6 +261,8 @@ impl<A: Copy + Eq + Hash> Peer<A> {
         let host = Host {
             secret: RandomState::new(),
             clients: Vec::new(),
+            wanted: Vec::new(),
+            kept: Vec::new(),
         };
         Self::new(game, Role::Host(host), frame_ms, delay)
     }
@@ -261,6 +283,8 @@ impl<A: Copy + Eq + Hash> Peer<A> {
             sent: 0,
             hurrying: true,
             differs: None,
+            mend: None,
+            settled: 0,
         };
         Self::new(game, Role::Guest(guest), frame_ms, delay)
     }
@@ -407,6 +431,22 @@ impl<A: Copy + Eq + Hash> Peer<A> {
                     false
                 }
             }
+            (
+                Role::Host(host),
+                Message::Ask {
+                    token,
+                    frame,
+                    parts,
+                },
+            ) => {
+                let asks = |c: &&Client<A>| {
+                    c.address == from && host.secret.hash_one((from, c.nonce)) == token
+                };
+                if let Some(nonce) = host.clients.iter().find(asks).map(|c| c.nonce) {
+                    self.send_parts(from, nonce, frame, &parts, out);
+                }
+                false
+            }
             (Role::Host(host), Message::Bye { key }) => {
                 let leaving = |c: &Client<A>| {
                     c.address == from && host.secret.hash_one((from, c.nonce)) == key
@@ -524,17 +564,18 @@ impl<A: Copy + Eq + Hash> Peer<A> {
         }
 
         let (frame, hash) = m.hash;
-        if let Some(ours) = self.hashes.get(&frame)
-            && *ours != hash
-            && client.differs.is_none_or(|known| known < frame)
-        {
-            if client.differs.is_none() {
-                self.notices.push(Notice::Differs {
-                    port: client.port,
-                    frame,
-                });
+        match self.hashes.get(&frame) {
+            Some(ours) if *ours != hash => {
+                if client.differs.is_none() {
+                    self.notices.push(Notice::Differs {
+                        port: client.port,
+                        frame,
+                    });
+                }
+                client.differs = Some(frame);
             }
-            client.differs = Some(frame);
+            Some(_) => client.differs = None,
+            None => {}
         }
         news
     }
@@ -571,14 +612,16 @@ impl<A: Copy + Eq + Hash> Peer<A> {
                 guest.start = guest.start.or(m.start);
                 guest.confirmed = guest.confirmed.max(m.next);
                 guest.others_ms = m.others_ms;
-                if let Some(frame) = m.differs
-                    && guest.differs.is_none_or(|known| known < frame)
-                {
-                    if guest.differs.is_none() {
-                        let port = guest.port;
-                        self.notices.push(Notice::Differs { port, frame });
+                if now >= guest.settled {
+                    match (guest.differs, m.differs) {
+                        (None, Some(frame)) => {
+                            let port = guest.port;
+                            self.notices.push(Notice::Differs { port, frame });
+                        }
+                        (Some(_), None) => guest.mend = None,
+                        _ => {}
                     }
-                    guest.differs = Some(frame);
+                    guest.differs = m.differs;
                 }
                 let mut news = false;
                 for (port, (stream, piece)) in self.streams.iter_mut().zip(&m.inputs).enumerate() {
@@ -595,7 +638,144 @@ impl<A: Copy + Eq + Hash> Peer<A> {
                 }
                 news
             }
+            Message::Part {
+                nonce,
+                frame,
+                head,
+                part,
+                bytes,
+            } if nonce == guest.nonce => {
+                if let Some(mend) = guest.mend.as_mut().filter(|mend| mend.frame == frame)
+                    && mend.receive(head, part, &bytes).is_none()
+                {
+                    // The host has no such game (or this makes no sense): try another frame.
+                    guest.mend = None;
+                }
+                false
+            }
             _ => false,
+        }
+    }
+
+    /// Answers a client that asks for parts of the game saved at `frame`.
+    fn send_parts(
+        &mut self,
+        to: A,
+        nonce: u64,
+        frame: u32,
+        parts: &[u16],
+        out: &mut Vec<(A, Vec<u8>)>,
+    ) {
+        let Role::Host(host) = &mut self.role else {
+            return;
+        };
+        let answer = |head, part, bytes| {
+            let message = Message::Part {
+                nonce,
+                frame,
+                head,
+                part,
+                bytes,
+            };
+            (to, message.to_bytes())
+        };
+        if let Some(kept) = host.kept.iter().find(|kept| kept.frame == frame) {
+            for &part in parts {
+                if let Some(bytes) = kept.part(part) {
+                    out.push(answer(kept.head_bytes(), part, bytes));
+                }
+            }
+        } else if (self.frame + 1..self.frame + MAX_AHEAD).contains(&frame) {
+            if host.wanted.len() < MAX_KEPT && !host.wanted.contains(&frame) {
+                host.wanted.push(frame);
+            }
+        } else {
+            out.push(answer(0, 0, Vec::new()));
+        }
+    }
+
+    /// Whether to save the game at frame `n`, for [`Peer::saved`].
+    pub fn wants_save(&self, n: u32) -> bool {
+        match &self.role {
+            Role::Host(host) => host.wanted.contains(&n),
+            Role::Guest(guest) => guest
+                .mend
+                .as_ref()
+                .is_some_and(|mend| mend.frame == n && !mend.has_saved()),
+            Role::Alone { .. } => false,
+        }
+    }
+
+    /// The game at frame `n`, or `None` if it couldn't be saved there.
+    pub fn saved(&mut self, n: u32, state: Option<State>) {
+        match &mut self.role {
+            Role::Host(host) => {
+                host.wanted.retain(|&frame| frame > n);
+                if let Some(state) = state {
+                    if host.kept.len() == MAX_KEPT {
+                        host.kept.remove(0);
+                    }
+                    host.kept.push(Parts::new(n, state));
+                }
+            }
+            Role::Guest(guest) => {
+                let saved = guest.mend.as_mut().zip(state);
+                if saved.is_none_or(|(mend, state)| mend.save(state).is_none()) {
+                    guest.mend = None;
+                }
+            }
+            Role::Alone { .. } => {}
+        }
+    }
+
+    /// The host's game, to put in place of this machine's, which is out of step.
+    pub fn mended(&self) -> Option<&State> {
+        match &self.role {
+            Role::Guest(guest) => guest.mend.as_ref()?.state(),
+            _ => None,
+        }
+    }
+
+    /// Whether that worked. If not, it can be tried again next frame.
+    pub fn mend_done(&mut self, done: bool, now: u64) {
+        let Role::Guest(guest) = &mut self.role else {
+            return;
+        };
+        let Some(mend) = &mut guest.mend else {
+            return;
+        };
+        if done {
+            self.notices.push(Notice::Mended {
+                frame: mend.frame,
+                pages: mend.pages,
+            });
+            guest.settled = now + SETTLE_MS;
+            guest.differs = None;
+            guest.mend = None;
+            self.last_hash = NO_HASH;
+        } else if !mend.refused() {
+            guest.mend = None;
+        }
+    }
+
+    /// Works on getting back in step, if this machine isn't.
+    fn ask_parts(&mut self, now: u64, out: &mut Vec<(A, Vec<u8>)>) {
+        let Role::Guest(guest) = &mut self.role else {
+            return;
+        };
+        let (Some(token), Some(_), Some(_)) = (guest.token, guest.differs, guest.start) else {
+            return;
+        };
+        let frame = (self.frame + SAVE_AHEAD).next_multiple_of(HASH_EVERY);
+        let mend = guest.mend.get_or_insert_with(|| Box::new(Mend::new(frame)));
+        let trip = guest.trip.smooth.map_or(100.0, |(trip, _)| trip);
+        if let Some(parts) = mend.ask(now, trip) {
+            let ask = Message::Ask {
+                token,
+                frame: mend.frame,
+                parts,
+            };
+            out.push((guest.host, ask.to_bytes()));
         }
     }
 
@@ -644,6 +824,7 @@ impl<A: Copy + Eq + Hash> Peer<A> {
         }
         self.update_delay();
         self.send(now, news, out);
+        self.ask_parts(now, out);
         gone
     }
 

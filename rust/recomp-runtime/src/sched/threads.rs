@@ -23,7 +23,7 @@ use std::time::Duration;
 use recomp_abi::GuestMemory;
 
 use super::{
-    GameEvents, Host, Ptr, RUNNING_QUEUE, Scheduler, ThreadState, field, priority, set_state,
+    GameEvents, Host, Ptr, RUNNING_QUEUE, Scheduler, ThreadState, Wait, field, priority, set_state,
     thread,
 };
 use crate::sync::{Semaphore, lock};
@@ -68,6 +68,8 @@ pub trait Platform: Send + Sync + 'static {
     fn events(&self) -> Option<&dyn GameEvents> {
         None
     }
+    /// See [`Host::waits`]; `id` is the calling thread's context.
+    fn waits(&self, _id: u64, _wait: Wait) {}
 }
 
 /// A game thread's host side (`UltraThreadContext`).
@@ -106,6 +108,16 @@ impl<P: Platform> Threads<P> {
             finished_ready: Condvar::new(),
             cleaner: Mutex::new(None),
         }
+    }
+
+    /// How many threads were ever created.
+    pub fn threads_created(&self) -> u64 {
+        self.next_id.load(Ordering::Relaxed) - 1
+    }
+
+    /// The calling game thread's context id.
+    pub fn current_context(&self, mem: &GuestMemory) -> u64 {
+        context_id(mem, THREAD_SELF.get())
     }
 
     pub fn platform(&self) -> &P {
@@ -179,6 +191,10 @@ impl<P: Platform> Host for Threads<P> {
 
     fn events(&self) -> Option<&dyn GameEvents> {
         self.platform.events()
+    }
+
+    fn waits(&self, mem: &GuestMemory, wait: Wait) {
+        self.platform.waits(self.current_context(mem), wait);
     }
 
     fn run_next_thread_and_wait(&self, sched: &Scheduler<Self>, mem: &GuestMemory) {
@@ -328,6 +344,7 @@ impl<P: Platform> Scheduler<Threads<P>> {
         let this = self.host.this_thread();
         let t = if t == 0 { this } else { t };
         if t == this {
+            self.waits(mem, Wait::Stopped);
             self.host.run_next_thread_and_wait(self, mem);
         }
     }

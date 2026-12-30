@@ -7,7 +7,7 @@ use recomp_abi::GuestMemory;
 
 use crate::sync::BlockingQueue;
 
-use super::{Host, OS_MESG_BLOCK, Ptr, Scheduler, field};
+use super::{Host, OS_MESG_BLOCK, Ptr, Scheduler, Wait, field};
 
 /// Guest offsets of `OSMesgQueue` fields.
 mod queue {
@@ -73,6 +73,11 @@ impl<H: Host> Scheduler<H> {
         });
     }
 
+    /// Whether messages wait to be delivered.
+    pub fn has_external_messages(&self) -> bool {
+        !self.external.is_empty()
+    }
+
     /// Delivers every message host threads have sent so far.
     pub(super) fn dequeue_external_messages(&self, mem: &GuestMemory) {
         if let Some(events) = self.host.events() {
@@ -130,6 +135,7 @@ impl<H: Host> Scheduler<H> {
             while is_full(mem, mq) {
                 let this = self.host.this_thread();
                 self.thread_queue_insert(mem, field(mq, queue::BLOCKED_ON_SEND) as Ptr, this);
+                self.waits(mem, Wait::Send(mq));
                 self.host.run_next_thread_and_wait(self, mem);
             }
         }
@@ -165,6 +171,7 @@ impl<H: Host> Scheduler<H> {
             while is_empty(mem, mq) {
                 let this = self.host.this_thread();
                 self.thread_queue_insert(mem, field(mq, queue::BLOCKED_ON_RECV) as Ptr, this);
+                self.waits(mem, Wait::Receive(mq, msg));
                 self.host.run_next_thread_and_wait(self, mem);
             }
         }

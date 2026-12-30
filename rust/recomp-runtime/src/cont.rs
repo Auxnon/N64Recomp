@@ -23,7 +23,7 @@ pub const CONT_NO_RESPONSE_ERROR: u8 = 0x8;
 const CONT_TYPE_NORMAL: u16 = 0x0005;
 
 /// Channels the game reads (`max_controllers`): 0 until `osContInit`.
-static MAX_CONTROLLERS_SET: AtomicU8 = AtomicU8::new(0);
+pub(crate) static MAX_CONTROLLERS_SET: AtomicU8 = AtomicU8::new(0);
 
 fn max_controllers() -> u8 {
     MAX_CONTROLLERS_SET.load(Ordering::Relaxed)

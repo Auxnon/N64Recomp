@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use super::peer::{Notice, Peer};
 use super::wire::Refusal;
 use crate::input::{Frame, Pad};
+use crate::state::State;
 
 pub const DEFAULT_PORT: u16 = 6464;
 
@@ -143,6 +144,10 @@ impl Shared {
                 "[net] player {}'s game was different from the host's at frame {frame}",
                 port + 1
             ),
+            Notice::Mended { frame, pages } => eprintln!(
+                "[net] back in step: took over the host's game from frame {frame} \
+                 ({pages} pages differed)"
+            ),
             Notice::Refused(reason) => {
                 eprintln!(
                     "[net] the host refused: {}",
@@ -246,6 +251,26 @@ impl Link {
     /// The game's memory at frame `n`, to compare.
     pub fn hash(&self, n: u32, hash: u64) {
         self.shared.peer().hash(n, hash);
+    }
+
+    /// Whether to save the game at frame `n` and pass it to [`Link::saved`].
+    pub fn wants_save(&self, n: u32) -> bool {
+        self.shared.peer().wants_save(n)
+    }
+
+    pub fn saved(&self, n: u32, state: Option<State>) {
+        self.shared.peer().saved(n, state);
+    }
+
+    /// If this machine fell out of step and the host's game is here, puts it in place with
+    /// `restore`. Returns the frame it is from.
+    pub fn mend(&self, restore: impl FnOnce(&State) -> bool) -> Option<u64> {
+        let mut peer = self.shared.peer();
+        let state = peer.mended()?;
+        let frame = state.frame;
+        let done = restore(state);
+        peer.mend_done(done, self.shared.now());
+        done.then_some(frame)
     }
 
     /// Whether the host won't have us.

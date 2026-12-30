@@ -19,6 +19,10 @@
 //!   with (by default the first one connected).
 //! - `RECOMP_NET_DELAY=<frames>`: a set input delay, instead of one chosen by the line's speed.
 //! - `RECOMP_NET_LAG=<ms>[,<jitter ms>[,<loss %>]]`: make the line worse, for testing.
+//! - `RECOMP_ROLLBACK_TEST=<every>,<back>`: every so many frames, go back that many and check
+//!   that the same happens again.
+//! - `RECOMP_DESYNC_TEST=<frame>`: from that frame, play half a second of wrong inputs on this
+//!   machine alone, to see a network game recover.
 //! - `RECOMP_UNTHROTTLED=1`: run as fast as it can rather than 60 frames a second.
 //! - `RECOMP_DRAW_FROM=<frame>`: don't draw before that frame, or at all with `never`. The game
 //!   mustn't notice.
@@ -46,6 +50,8 @@ pub struct Config {
     pub draw_from: u64,
     pub dumps: Vec<(u64, PathBuf)>,
     pub net: Option<NetConfig>,
+    pub rollback_test: Option<(u64, u64)>,
+    pub desync_test: Option<u64>,
     /// From 0.
     pub input_port: Option<usize>,
 }
@@ -114,6 +120,19 @@ impl Config {
             Some(port) if (1..=PORTS as u64).contains(&port) => Some(port as usize - 1),
             Some(port) => return Err(format!("RECOMP_INPUT_PORT: no port {port}")),
         };
+        let rollback_test = var("RECOMP_ROLLBACK_TEST")
+            .map(|value| {
+                let (every, back) = value
+                    .split_once(',')
+                    .ok_or("RECOMP_ROLLBACK_TEST: expected <every>,<back>")?;
+                let number = |v| number("RECOMP_ROLLBACK_TEST", v);
+                let (every, back) = (number(every)?, number(back)?);
+                if every == 0 || back == 0 || back > every {
+                    return Err("RECOMP_ROLLBACK_TEST: can't go back that far".to_string());
+                }
+                Ok((every, back))
+            })
+            .transpose()?;
         let script = var("RECOMP_INPUT_SCRIPT");
         let mut config = Self {
             enabled: flag("RECOMP_LOCKSTEP"),
@@ -134,6 +153,8 @@ impl Config {
             dumps,
             net: role.map(|role| NetConfig { role, delay, lag }),
             input_port,
+            rollback_test,
+            desync_test: optional("RECOMP_DESYNC_TEST")?,
         };
         config.enabled |= config.record.is_some()
             || config.replay.is_some()
@@ -216,6 +237,9 @@ mod tests {
             ("RECOMP_INPUT_MONKEY", "x"),
             ("RECOMP_INPUT_SCRIPT", "A"),
             ("RECOMP_RDRAM_DUMP", "5"),
+            ("RECOMP_ROLLBACK_TEST", "5"),
+            ("RECOMP_ROLLBACK_TEST", "5,6"),
+            ("RECOMP_DESYNC_TEST", "x"),
         ] {
             assert!(config(&[bad]).is_err(), "{bad:?}");
         }

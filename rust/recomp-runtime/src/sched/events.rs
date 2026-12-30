@@ -187,6 +187,7 @@ struct EventMesg {
 }
 
 /// Everything `events_context.message_mutex` guards.
+#[derive(Clone)]
 struct State {
     cur: usize,
     states: [ViState; 2],
@@ -295,7 +296,82 @@ pub struct Events<H> {
     total_vis: &'static AtomicU64,
 }
 
+impl Mode {
+    fn save(self) -> [u64; 2] {
+        match self {
+            Mode::None => [0, 0],
+            Mode::Guest(mode) => [1, u64::from(mode as u32)],
+            Mode::Dummy => [2, 0],
+        }
+    }
+
+    fn load(kind: u64, mode: u64) -> Option<Self> {
+        match kind {
+            0 => Some(Mode::None),
+            1 => Some(Mode::Guest(mode as u32 as i32)),
+            2 => Some(Mode::Dummy),
+            _ => None,
+        }
+    }
+}
+
+impl State {
+    /// Everything the game can notice, as words. (The registers aren't: only the screen shows
+    /// them, and the next VI sets them again.)
+    fn save(&self) -> Vec<u64> {
+        let word = |v: i32| u64::from(v as u32);
+        let mut out = vec![self.cur as u64, word(self.remaining_retraces)];
+        for s in &self.states {
+            out.extend(s.mode.save());
+            out.extend([s.framebuffer, s.mq, s.msg, s.retrace_count].map(word));
+            out.extend([s.state, s.control].map(u64::from));
+        }
+        for e in [self.sp, self.dp, self.ai, self.si] {
+            out.extend([e.mq, e.msg].map(word));
+        }
+        out
+    }
+
+    fn load(&mut self, words: &[u64]) -> Option<()> {
+        let mut words = words.iter().copied();
+        let mut next = || words.next();
+        let int = |v: Option<u64>| v.map(|v| v as u32 as i32);
+        self.cur = next().filter(|&cur| cur < 2)? as usize;
+        self.remaining_retraces = int(next())?;
+        for s in &mut self.states {
+            *s = ViState {
+                mode: Mode::load(next()?, next()?)?,
+                framebuffer: int(next())?,
+                mq: int(next())?,
+                msg: int(next())?,
+                retrace_count: int(next())?,
+                state: next()? as u32,
+                control: next()? as u32,
+            };
+        }
+        for e in [&mut self.sp, &mut self.dp, &mut self.ai, &mut self.si] {
+            *e = EventMesg {
+                mq: int(next())?,
+                msg: int(next())?,
+            };
+        }
+        words.next().is_none().then_some(())
+    }
+}
+
 impl<H: EventsHost> Events<H> {
+    /// The state as words, for [`Events::restore`].
+    pub fn save(&self) -> Vec<u64> {
+        lock(&self.state).save()
+    }
+
+    /// Checks saved words, and returns what puts them in place.
+    pub fn restore(&self, words: &[u64]) -> Option<impl FnOnce() + '_> {
+        let mut state = lock(&self.state).clone();
+        state.load(words)?;
+        Some(move || *lock(&self.state) = state)
+    }
+
     pub const fn new(host: H, total_vis: &'static AtomicU64) -> Self {
         Self {
             host,

@@ -38,7 +38,53 @@ struct Machine {
     /// ms spent waiting for inputs past a frame's due time, once caught up.
     waited: u64,
     notices: Vec<Notice>,
+    /// Its game goes wrong at this frame.
     corrupt_from: Option<u32>,
+    wrong: u32,
+    can_save: bool,
+}
+
+const PAGE_WORDS: usize = crate::hash::PAGE_BYTES / 4;
+
+impl Machine {
+    /// Stands in for the game's memory at frame `n`: everything played so far, and whether it
+    /// has gone wrong.
+    fn memory(&self, n: usize) -> Vec<u32> {
+        let bytes = self.played[..n]
+            .iter()
+            .flat_map(crate::input::frame_to_bytes);
+        let mut memory = vec![crate::hash::combine(bytes.map(u64::from)) as u32; PAGE_WORDS];
+        memory.resize(5 * PAGE_WORDS, 7);
+        memory[3 * PAGE_WORDS + 9] = self.wrong;
+        memory
+    }
+
+    fn hash(&mut self, n: usize) {
+        let pages = crate::hash::pages_of(&self.memory(n));
+        self.peer.hash(n as u32, crate::hash::combine(pages));
+    }
+
+    fn save_or_mend(&mut self, now: u64) {
+        let n = self.played.len();
+        if self.peer.wants_save(n as u32) {
+            let state = State {
+                frame: n as u64,
+                words: vec![1, 2, 3],
+                memory: self.memory(n),
+            };
+            self.peer.saved(n as u32, self.can_save.then_some(state));
+        }
+        if let Some(state) = self.peer.mended() {
+            let from = state.frame as usize;
+            assert_eq!(state.words, [1, 2, 3]);
+            self.wrong = state.memory[3 * PAGE_WORDS + 9];
+            assert_eq!(state.memory, self.memory(from));
+            self.peer.mend_done(true, now);
+            for n in (from..n).filter(|&n| n.is_multiple_of(HASH_EVERY as usize)) {
+                self.hash(n);
+            }
+        }
+    }
 }
 
 impl Peer<usize> {
@@ -91,6 +137,8 @@ impl World {
             waited: 0,
             notices: Vec::new(),
             corrupt_from: None,
+            wrong: 0,
+            can_save: true,
         });
         let i = self.machines.len() - 1;
         self.begin(i);
@@ -119,15 +167,17 @@ impl World {
         } else {
             last
         };
+        let now = self.now;
         let m = &mut self.machines[i];
         let n = m.played.len() as u32;
         m.held.push(pad);
+        if m.corrupt_from.is_some_and(|from| n >= from) {
+            m.corrupt_from = None;
+            m.wrong = 1;
+        }
+        m.save_or_mend(now);
         if n.is_multiple_of(HASH_EVERY) {
-            // Stands in for the game's memory: everything played so far.
-            let bytes = m.played.iter().flat_map(crate::input::frame_to_bytes);
-            let hash = crate::hash::combine(bytes.map(u64::from));
-            let corrupt = m.corrupt_from.is_some_and(|from| n >= from);
-            m.peer.hash(n, hash ^ u64::from(corrupt));
+            m.hash(n as usize);
         }
         m.peer.begin(n, pad);
         self.poll(i, true);
@@ -477,6 +527,7 @@ fn different_memory_is_reported_on_both_sides() {
     let good = w.join(LAN, 0);
     let bad = w.join(LAN, 0);
     w.machines[bad].corrupt_from = Some(150);
+    w.machines[bad].can_save = false;
     w.run(8_000);
     let port = w.port(bad);
     let differs = Notice::Differs { port, frame: 180 };
@@ -484,6 +535,49 @@ fn different_memory_is_reported_on_both_sides() {
     assert!(w.machines[bad].notices.contains(&differs));
     assert!(w.machines[bad].peer.differs().unwrap() >= 180);
     assert_eq!(w.machines[good].peer.differs(), None);
+}
+
+#[test]
+fn a_machine_out_of_step_takes_over_the_hosts_game() {
+    for seed in 1..=6 {
+        let mut w = World::new(seed);
+        let line = |delay, loss| Line {
+            delay,
+            jitter: delay / 4,
+            loss,
+            twice: 3,
+        };
+        w.host(line(seed * 5, 1));
+        w.join(line(3, 0), 0);
+        let bad = w.join(line(seed * 7, seed), 1);
+        // Twice, to see that it can again.
+        for from in [300, 1200] {
+            w.machines[bad].corrupt_from = Some(from);
+            let until = from as usize + 600;
+            while w.machines[bad].played.len() < until {
+                w.step();
+            }
+            assert_eq!(w.machines[bad].wrong, 0, "seed {seed}, from {from}");
+        }
+        w.run(4_000);
+        let mended = |n: &&Notice| matches!(n, Notice::Mended { pages: 1, .. });
+        let count =
+            |i: usize, f: fn(&&Notice) -> bool| w.machines[i].notices.iter().filter(f).count();
+        assert_eq!(count(bad, mended), 2, "seed {seed}");
+        let differs = |n: &&Notice| matches!(n, Notice::Differs { .. });
+        for i in [0, bad] {
+            assert_eq!(count(i, differs), 2, "seed {seed}, machine {i}");
+        }
+        assert_eq!(count(1, differs), 0);
+        for i in 0..3 {
+            assert_eq!(w.machines[i].peer.differs(), None);
+            w.check_same(0, i);
+        }
+        let Role::Host(host) = &w.machines[0].peer.role else {
+            unreachable!()
+        };
+        assert!(host.clients.iter().all(|c| c.differs.is_none()));
+    }
 }
 
 /// Forged messages change nothing; and damaged ones from a player in the game, which can say

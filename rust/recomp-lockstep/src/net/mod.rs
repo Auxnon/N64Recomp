@@ -2,5 +2,6 @@
 //! inputs travel. See [`peer`] for how it works.
 
 pub mod link;
+pub mod mend;
 pub mod peer;
 pub mod wire;

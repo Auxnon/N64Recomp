@@ -56,6 +56,22 @@ pub enum Message {
     },
     Client(FromClient),
     Host(FromHost),
+    /// To the host: these parts of the game you saved at `frame` ([`super::mend`]). It may
+    /// still be to come; then this asks to save it.
+    Ask {
+        token: u64,
+        frame: u32,
+        parts: Vec<u16>,
+    },
+    /// To a client: one of them. `head` is the length of the parts before the memory's, or 0
+    /// if there is no saved game of that frame, and won't be.
+    Part {
+        nonce: u64,
+        frame: u32,
+        head: u32,
+        part: u16,
+        bytes: Vec<u8>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -167,6 +183,8 @@ impl Reader<'_> {
     }
 }
 
+/// The most parts one [`Message::Ask`] can name.
+const MAX_ASK: usize = 64;
 /// Bytes a run takes, and the most runs one piece can have.
 pub const RUN_BYTES: usize = 5;
 pub const MAX_RUNS: usize = 255;
@@ -222,6 +240,30 @@ impl Message {
                 w.frame(m.differs);
                 m.inputs.iter().for_each(|p| w.piece(p));
             }
+            Message::Ask {
+                token,
+                frame,
+                parts,
+            } => {
+                w.u8(6);
+                w.u64(*token);
+                w.u32(*frame);
+                parts.iter().for_each(|&p| w.u16(p));
+            }
+            Message::Part {
+                nonce,
+                frame,
+                head,
+                part,
+                bytes,
+            } => {
+                w.u8(7);
+                w.u64(*nonce);
+                w.u32(*frame);
+                w.u32(*head);
+                w.u16(*part);
+                w.0.extend(bytes);
+            }
         }
         w.0
     }
@@ -269,6 +311,18 @@ impl Message {
                 differs: r.frame()?,
                 inputs: [r.piece()?, r.piece()?, r.piece()?, r.piece()?],
             }),
+            6 => Message::Ask {
+                token: r.u64()?,
+                frame: r.u32()?,
+                parts: std::iter::from_fn(|| r.u16()).take(MAX_ASK).collect(),
+            },
+            7 => Message::Part {
+                nonce: r.u64()?,
+                frame: r.u32()?,
+                head: r.u32()?,
+                part: r.u16()?,
+                bytes: std::mem::take(&mut r.0).to_vec(),
+            },
             _ => return None,
         };
         r.0.is_empty().then_some(message)
@@ -325,6 +379,18 @@ mod tests {
                 differs: Some(600),
                 inputs: [piece(0), piece(1), piece(2), piece(9)],
             }),
+            Message::Ask {
+                token: 17,
+                frame: 18,
+                parts: vec![0, 1, u16::MAX],
+            },
+            Message::Part {
+                nonce: 19,
+                frame: 20,
+                head: 21,
+                part: 22,
+                bytes: vec![1, 2, 3],
+            },
         ]
     }
 
@@ -333,10 +399,18 @@ mod tests {
         for message in samples() {
             let bytes = message.to_bytes();
             assert_eq!(Message::from_bytes(&bytes), Some(message));
-            for cut in 0..bytes.len() {
+            // These end in a list, so a shorter one is as good.
+            let fixed = match bytes[4] {
+                6 => 17,
+                7 => 23,
+                _ => bytes.len(),
+            };
+            for cut in 0..fixed {
                 assert_eq!(Message::from_bytes(&bytes[..cut]), None);
             }
-            assert_eq!(Message::from_bytes(&[&bytes[..], &[0]].concat()), None);
+            if bytes[4] != 7 {
+                assert_eq!(Message::from_bytes(&[&bytes[..], &[0]].concat()), None);
+            }
         }
     }
 

@@ -21,6 +21,8 @@ pub mod lockstep;
 #[cfg(feature = "scheduler")]
 pub mod sched;
 #[cfg(feature = "scheduler")]
+pub mod state;
+#[cfg(feature = "scheduler")]
 pub mod tasks;
 #[cfg(feature = "scheduler")]
 pub mod timer;

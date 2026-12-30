@@ -16,6 +16,7 @@ use crate::hash;
 use crate::input::{Frame, Monkey, PORTS, Pad, Recorder, read_recording};
 use crate::net::link::Link;
 use crate::net::peer::{HASH_EVERY, VERSION};
+use crate::state::{Machine, State};
 
 /// The most a frame may be late before the schedule starts again from now, rather than
 /// running the missed frames quickly to catch up.
@@ -87,8 +88,9 @@ impl HashLog {
 /// What a frame boundary decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// Carry on, with these controllers.
-    Play(Frame),
+    /// Carry on from the boundary of frame `frame` (an earlier one, if the game went back),
+    /// with these controllers.
+    Play { frame: u64, pads: Frame },
     /// The run is over; every file is written.
     Stop,
     /// The host won't have us.
@@ -106,6 +108,23 @@ pub struct Session {
     connected: Option<[bool; PORTS]>,
     link: Option<Link>,
     hurrying: bool,
+    /// Every frame's controllers so far.
+    played: Vec<Frame>,
+    rollback: Option<Rollback>,
+}
+
+/// `RECOMP_ROLLBACK_TEST`: goes back again and again, and checks that the same happens.
+struct Rollback {
+    every: u64,
+    back: u64,
+    saved: Option<State>,
+    /// The next frame to go back at.
+    at: u64,
+    /// Each frame's memory the first time.
+    hashes: Vec<u64>,
+    done: u32,
+    refused: u32,
+    different: u32,
 }
 
 impl Session {
@@ -153,6 +172,17 @@ impl Session {
             connected: None,
             link,
             hurrying: false,
+            played: Vec::new(),
+            rollback: config.rollback_test.map(|(every, back)| Rollback {
+                every,
+                back,
+                saved: None,
+                at: every,
+                hashes: Vec::new(),
+                done: 0,
+                refused: 0,
+                different: 0,
+            }),
             config,
         })
     }
@@ -179,16 +209,32 @@ impl Session {
         n >= self.config.draw_from && !self.hurrying
     }
 
-    /// Frame `n`'s boundary. `clock` hashes the game's state outside its memory, `local` reads
-    /// this machine's controllers, and `exiting` ends a wait for other players.
+    /// Frame `n`'s boundary. `game` is the running game, `local` reads this machine's
+    /// controllers, and `exiting` ends a wait for other players.
     pub fn frame(
         &mut self,
         n: u64,
         mem: &GuestMemory,
-        clock: u64,
+        game: &mut dyn Machine,
         local: impl FnOnce() -> Frame,
         exiting: impl Fn() -> bool,
     ) -> Outcome {
+        let n = match self.rollback(n, mem, game) {
+            Some(earlier) => earlier,
+            None => n,
+        };
+        let n = match &self.link {
+            Some(link) => {
+                if link.wants_save(n as u32) {
+                    link.saved(n as u32, game.save(n).ok());
+                }
+                link.mend(|state| game.restore(state).is_ok()).unwrap_or(n)
+            }
+            None => n,
+        };
+        let index = n as usize;
+        // Going back, the frames since are played again as they were, at once.
+        let again = index < self.played.len();
         if let Some(log) = &mut self.hashes
             && let Err(e) = log.write(n, mem)
         {
@@ -209,7 +255,10 @@ impl Session {
         if let Some(link) = &self.link {
             if n.is_multiple_of(HASH_EVERY.into()) {
                 let pages = hash::pages(mem, hash::RDRAM_BYTES);
-                link.hash(n as u32, hash::combine(pages.into_iter().chain([clock])));
+                link.hash(
+                    n as u32,
+                    hash::combine(pages.into_iter().chain([game.clock()])),
+                );
             }
             self.hurrying = link.hurrying();
             if let (Some(pace), Some(ahead)) = (&mut self.pace, link.ahead()) {
@@ -217,6 +266,7 @@ impl Session {
                 pace.shift((ahead * 0.1).clamp(-0.06, 0.06));
             }
         }
+        self.hurrying = again || (self.link.is_some() && self.hurrying);
         if let Some(pace) = &mut self.pace {
             if self.hurrying {
                 pace.from = None;
@@ -225,7 +275,7 @@ impl Session {
             }
         }
 
-        let replayed = usize::try_from(n).ok().and_then(|n| self.replay.get(n));
+        let replayed = self.played.get(index).or(self.replay.get(index));
         let frame = match replayed {
             Some(frame) => *frame,
             None => {
@@ -251,6 +301,7 @@ impl Session {
             }
         };
         let frame = match &self.link {
+            _ if again => frame,
             None => frame,
             Some(link) => {
                 let connected = || frame.iter().position(|pad| pad.connected);
@@ -266,13 +317,74 @@ impl Session {
                 }
             }
         };
-        if let Some(recorder) = &mut self.recorder
-            && let Err(e) = recorder.push(&frame)
-        {
-            eprintln!("[lockstep] recording failed: {e}");
-            self.recorder = None;
+        if !again {
+            self.played.push(frame);
+            if let Some(recorder) = &mut self.recorder
+                && let Err(e) = recorder.push(&frame)
+            {
+                eprintln!("[lockstep] recording failed: {e}");
+                self.recorder = None;
+            }
         }
-        Outcome::Play(frame)
+        let mut pads = frame;
+        if !again
+            && let Some(from) = self.config.desync_test
+            && (from..from + 30).contains(&n)
+        {
+            pads[0].buttons ^= 0x8000;
+            pads[0].stick_x = 80;
+        }
+        Outcome::Play { frame: n, pads }
+    }
+
+    /// The rollback test's part of a frame boundary. Returns the frame it went back to.
+    fn rollback(&mut self, n: u64, mem: &GuestMemory, game: &mut dyn Machine) -> Option<u64> {
+        let test = self.rollback.as_mut()?;
+        let hash = |game: &dyn Machine| {
+            let pages = hash::pages(mem, hash::RDRAM_BYTES);
+            hash::combine(pages.into_iter().chain([game.clock()]))
+        };
+        let now = hash(game);
+        match test.hashes.get(n as usize) {
+            None => test.hashes.push(now),
+            Some(first) if *first != now => {
+                test.different += 1;
+                eprintln!("[rollback] frame {n} was different the second time");
+            }
+            Some(_) => {}
+        }
+        let mut gone = None;
+        if n >= test.at
+            && let Some(saved) = &test.saved
+        {
+            match game.restore(saved) {
+                Ok(()) => {
+                    test.done += 1;
+                    test.at = n + test.every;
+                    gone = Some(saved.frame);
+                    test.saved = None;
+                    if hash(game) != test.hashes[gone? as usize] {
+                        test.different += 1;
+                        eprintln!("[rollback] going back to frame {gone:?} missed something");
+                    }
+                }
+                Err(why) => {
+                    test.refused += 1;
+                    if test.refused < 10 {
+                        eprintln!("[rollback] not at frame {n}: {why}");
+                    }
+                }
+            }
+        } else if test.saved.is_none()
+            && n + test.back >= test.at
+            && n + 1 == test.hashes.len() as u64
+        {
+            match game.save(n) {
+                Ok(state) => test.saved = Some(state),
+                Err(why) => eprintln!("[rollback] can't save frame {n}: {why}"),
+            }
+        }
+        gone
     }
 
     /// Writes out and closes the session's files, and says goodbye to the other players.
@@ -280,6 +392,12 @@ impl Session {
         self.recorder = None;
         self.hashes = None;
         self.link = None;
+        if let Some(test) = self.rollback.take() {
+            eprintln!(
+                "[rollback] went back {} times; refused {}, different {}",
+                test.done, test.refused, test.different
+            );
+        }
     }
 }
 
@@ -300,6 +418,21 @@ mod tests {
     use super::*;
     use crate::input::Script;
 
+    /// A game that is all in its memory, and can't be saved.
+    struct Still;
+
+    impl Machine for Still {
+        fn clock(&self) -> u64 {
+            0
+        }
+        fn save(&mut self, _: u64) -> Result<State, &'static str> {
+            Err("no")
+        }
+        fn restore(&mut self, _: &State) -> Result<(), &'static str> {
+            Err("no")
+        }
+    }
+
     fn scratch(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("recomp-session-{}-{name}", std::process::id()))
     }
@@ -317,9 +450,9 @@ mod tests {
                 buttons: local,
                 ..Pad::IDLE
             }; PORTS];
-            match session.frame(n, &mem, 0, || live, || false) {
+            match session.frame(n, &mem, &mut Still, || live, || false) {
                 Outcome::Stop | Outcome::Refused => break,
-                Outcome::Play(frame) => {
+                Outcome::Play { pads: frame, .. } => {
                     let sum = mem.read_u32(RDRAM_BASE).wrapping_mul(3);
                     mem.write_u32(RDRAM_BASE, sum.wrapping_add(frame[0].buttons.into()));
                 }
@@ -388,12 +521,18 @@ mod tests {
         let all = [Pad::IDLE; PORTS];
         let mem = memory();
         assert_eq!(
-            session.frame(0, &mem, 0, || all, || false),
-            Outcome::Play(two)
+            session.frame(0, &mem, &mut Still, || all, || false),
+            Outcome::Play {
+                frame: 0,
+                pads: two
+            }
         );
         assert_eq!(
-            session.frame(1, &mem, 0, || all, || false),
-            Outcome::Play(all)
+            session.frame(1, &mem, &mut Still, || all, || false),
+            Outcome::Play {
+                frame: 1,
+                pads: all
+            }
         );
         session.finish();
         let config = Config {
@@ -417,7 +556,7 @@ mod tests {
             ..Config::default()
         };
         let mut session = Session::new(config, 1, || 0).unwrap();
-        session.frame(0, &mem, 0, Frame::default, || false);
+        session.frame(0, &mem, &mut Still, Frame::default, || false);
         let bytes = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!((bytes.len(), bytes[5]), (mem.len_bytes(), 0xAB));

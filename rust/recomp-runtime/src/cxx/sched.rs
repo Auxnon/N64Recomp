@@ -12,8 +12,9 @@ use recomp_abi::export::memory_at;
 use recomp_abi::{GameFn, GuestMemory, RecompContext, RecompFunc};
 
 use super::lockstep::LOCKSTEP;
+use super::state;
 use crate::sched::threads::{Platform, Threads, run_entrypoint};
-use crate::sched::{GameEvents, Host, Ptr, Scheduler, create_mesg_queue};
+use crate::sched::{GameEvents, Host, Ptr, Scheduler, Wait, create_mesg_queue};
 
 unsafe extern "C-unwind" {
     fn recomp_run_thread_function(rdram: *mut u8, entry: i32, sp: i32, arg: i32);
@@ -30,6 +31,15 @@ impl Platform for CxxPlatform {
     fn run_thread_function(&self, mem: &GuestMemory, entry: Ptr, sp: Ptr, arg: Ptr) {
         // SAFETY: librecomp looks up and runs the recompiled function at `entry` on the guest
         // RDRAM. It may unwind (the thread ending itself).
+        // (`recomp_rs_thread_registers` is called first.)
+        struct Ends(u64);
+        impl Drop for Ends {
+            fn drop(&mut self) {
+                state::thread_ends(self.0);
+            }
+        }
+        let _ends = Ends(SCHEDULER.host().current_context(mem));
+        // SAFETY: as above.
         unsafe { recomp_run_thread_function(mem.as_ptr(), entry, sp, arg) }
     }
 
@@ -49,6 +59,10 @@ impl Platform for CxxPlatform {
 
     fn events(&self) -> Option<&dyn GameEvents> {
         LOCKSTEP.is_on().then_some(&LOCKSTEP)
+    }
+
+    fn waits(&self, id: u64, wait: Wait) {
+        state::thread_waits(id, wait);
     }
 }
 
@@ -88,6 +102,13 @@ pub extern "C-unwind" fn yield_self(rdram: *mut u8) {
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn yield_self_1ms(rdram: *mut u8) {
     SCHEDULER.yield_self_1ms(memory_at(rdram));
+}
+
+/// The calling game thread starts, with its registers at `registers` until it ends.
+#[unsafe(no_mangle)]
+pub extern "C" fn recomp_rs_thread_registers(rdram: *mut u8, registers: *mut RecompContext) {
+    let id = SCHEDULER.host().current_context(memory_at(rdram));
+    state::thread_starts(id, registers);
 }
 
 /// `osYieldThread`, from librecomp's `ultra_translation.cpp`.

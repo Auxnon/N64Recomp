@@ -13,12 +13,18 @@ use std::time::Duration;
 use recomp_abi::GuestMemory;
 use recomp_lockstep::clock::{Event, TICKS_PER_VI, VirtualTime, micros};
 use recomp_lockstep::config::Config;
-use recomp_lockstep::hash::combine;
+use recomp_lockstep::hash::{RDRAM_BYTES, combine};
 use recomp_lockstep::input::{Frame, Pad};
 use recomp_lockstep::session::{Outcome, Session};
+use recomp_lockstep::state::{Machine, State as Saved};
 
 use super::Device;
 use super::events::EVENTS;
+use super::sched::SCHEDULER;
+use super::state::{
+    Words, push_list, restore_game, restore_memory, restore_threads, save_game, save_memory,
+    save_threads,
+};
 use super::tasks::TASKS;
 use super::timer::TIMERS;
 use crate::sched::tasks::{M_GFXTASK, OsTask};
@@ -44,8 +50,9 @@ struct State {
     time: VirtualTime,
     /// Graphics tasks submitted.
     tasks: u64,
-    /// How many of those weren't drawn here (not game state).
-    undrawn: u64,
+    /// How many of those weren't drawn here (not game state). It can be negative, once the
+    /// game has gone back to before tasks that were.
+    undrawn: i64,
     /// Whether the frame begun last is drawn.
     draw: bool,
     /// The controllers for the current frame, once something has asked or frame 0 has begun.
@@ -58,6 +65,8 @@ pub struct Lockstep {
     config: OnceLock<Option<Config>>,
     /// Made when the game first needs it, by when the ROM is loaded.
     state: OnceLock<Mutex<State>>,
+    /// The game is idle: it waits for the event that runs.
+    idle: AtomicBool,
     /// An event is running: what the runtime sends is posted rather than sent.
     in_event: AtomicBool,
     /// Signalled when the game has stopped for good, after the runtime began to exit.
@@ -67,6 +76,7 @@ pub struct Lockstep {
 pub static LOCKSTEP: Lockstep = Lockstep {
     config: OnceLock::new(),
     state: OnceLock::new(),
+    idle: AtomicBool::new(false),
     in_event: AtomicBool::new(false),
     parked: Semaphore::new(),
 };
@@ -218,7 +228,7 @@ impl Lockstep {
             Event::Dp(n) => {
                 // The game may reuse the task's memory from here on.
                 let undrawn = lock(self.on()).undrawn;
-                TASKS.wait_drawn(n.saturating_sub(undrawn));
+                TASKS.wait_drawn(n.saturating_add_signed(-undrawn));
                 EVENTS.dp_complete(mem);
             }
             Event::Timer(t) => {
@@ -232,16 +242,26 @@ impl Lockstep {
     }
 
     fn vi(&self, mem: &GuestMemory, n: u64) {
-        let mut state = lock(self.on());
+        let mut guard = lock(self.on());
+        let state = &mut *guard;
         state
             .time
             .schedule_at((n + 2) * TICKS_PER_VI, Event::Vi(n + 1));
-        let clock = combine(state.time.save());
-        match state
+        let mut game = Game {
+            mem,
+            idle: self.idle.load(Ordering::Relaxed),
+            time: &mut state.time,
+            tasks: &mut state.tasks,
+            undrawn: &mut state.undrawn,
+        };
+        let outcome = state
             .session
-            .frame(n, mem, clock, local_pads, super::exited)
-        {
-            Outcome::Play(pads) => state.pads = Some(pads),
+            .frame(n, mem, &mut game, local_pads, super::exited);
+        let n = match outcome {
+            Outcome::Play { frame, pads } => {
+                state.pads = Some(pads);
+                frame
+            }
             // SAFETY: as below.
             Outcome::Refused => unsafe { _exit(1) },
             Outcome::Stop => {
@@ -250,9 +270,9 @@ impl Lockstep {
                 // running, and would race its cleanup.
                 unsafe { _exit(0) }
             }
-        }
+        };
         state.draw = state.session.draws(n);
-        drop(state);
+        drop(guard);
         EVENTS.game_vi(mem, n);
     }
 
@@ -275,6 +295,64 @@ impl Lockstep {
     }
 }
 
+/// The running game at a frame boundary.
+struct Game<'a> {
+    mem: &'a GuestMemory<'a>,
+    idle: bool,
+    time: &'a mut VirtualTime,
+    tasks: &'a mut u64,
+    undrawn: &'a mut i64,
+}
+
+impl Machine for Game<'_> {
+    fn clock(&self) -> u64 {
+        combine(self.time.save().into_iter().chain(save_game()))
+    }
+
+    fn save(&mut self, frame: u64) -> Result<Saved, &'static str> {
+        if !self.idle || SCHEDULER.has_external_messages() {
+            return Err("the game is busy");
+        }
+        let mut words = Vec::new();
+        save_threads(&mut words)?;
+        push_list(&mut words, &save_game());
+        words.push(*self.tasks);
+        words.extend(self.time.save());
+        Ok(Saved {
+            frame,
+            words,
+            memory: save_memory(self.mem),
+        })
+    }
+
+    fn restore(&mut self, saved: &Saved) -> Result<(), &'static str> {
+        const BAD: &str = "the saved game is damaged";
+        if !self.idle || SCHEDULER.has_external_messages() {
+            return Err("the game is busy");
+        }
+        let (apply, rest) = restore_threads(&saved.words)?;
+        let mut rest = Words(rest);
+        let game = rest.list().ok_or(BAD)?;
+        let tasks = rest.word().ok_or(BAD)?;
+        let time = VirtualTime::load(rest.0).ok_or(BAD)?;
+        if saved.memory.len() != self.mem.rdram().len().min(RDRAM_BYTES / 4) {
+            return Err(BAD);
+        }
+        // The renderer reads this memory until it is done.
+        let drawn = self.tasks.saturating_add_signed(-*self.undrawn);
+        TASKS.wait_drawn(drawn);
+        if !restore_game(game) {
+            return Err(BAD);
+        }
+        apply();
+        restore_memory(self.mem, &saved.memory);
+        *self.time = time;
+        *self.tasks = tasks;
+        *self.undrawn = tasks as i64 - drawn as i64;
+        Ok(())
+    }
+}
+
 impl GameEvents for Lockstep {
     fn run_due(&self, mem: &GuestMemory) {
         self.park_if_exiting();
@@ -291,7 +369,9 @@ impl GameEvents for Lockstep {
     fn run_next(&self, mem: &GuestMemory) {
         self.park_if_exiting();
         let event = lock(self.on()).time.next();
+        self.idle.store(true, Ordering::Relaxed);
         self.run(mem, event.expect("the next VI is always scheduled"));
+        self.idle.store(false, Ordering::Relaxed);
     }
 
     fn run_next_within(&self, mem: &GuestMemory, since: u64, millis: u32) -> bool {

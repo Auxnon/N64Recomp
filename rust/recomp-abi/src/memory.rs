@@ -116,6 +116,20 @@ impl<'m> GuestMemory<'m> {
         self.base.as_ptr().cast()
     }
 
+    /// Makes the guest page at `guest` the page of RDRAM at `physical`, or nothing. The first
+    /// must be done for every page before any recompiled code runs. Only for the memory that is
+    /// [installed](crate::install_guest_memory).
+    #[cfg(target_family = "wasm")]
+    pub fn map_page(&self, guest: u32, physical: Option<u32>) {
+        let page = crate::pages::PAGE_BYTES;
+        let host = physical.map(|physical| {
+            let inside = self.contains(sign_extend(0x8000_0000 + physical), page.into());
+            assert!(inside && physical % page == 0, "no page at {physical:#x}");
+            self.as_ptr() as u32 + physical
+        });
+        crate::pages::set(guest, host);
+    }
+
     /// The size of RDRAM proper, which is always mapped.
     pub fn len_bytes(&self) -> usize {
         self.rdram_words * 4
@@ -145,6 +159,13 @@ impl<'m> GuestMemory<'m> {
     #[track_caller]
     #[allow(unsafe_code)]
     fn word(&self, offset: u64) -> &AtomicU32 {
+        #[cfg(target_family = "wasm")]
+        if offset >= self.reserved_bytes() as u64
+            && let Some(host) = crate::pages::host(offset.wrapping_add(RDRAM_BASE) as u32)
+        {
+            // SAFETY: `map_page` put it inside the installed memory, which stays.
+            return unsafe { &*((host & !3) as *const AtomicU32) };
+        }
         match usize::try_from(offset / 4) {
             // SAFETY: inside the reservation the constructor vouched for, through the pointer
             // it was given. RDRAM proper is always mapped; past it, the runtime has mapped the

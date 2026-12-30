@@ -9,12 +9,20 @@
 //! - [`tlb`]: the N64's address translation, as mappings of that memory.
 //! - [`functions`]: finds recompiled functions by address.
 //! - [`libultra`]: the thread, message, video, audio and RSP calls as games make them.
+//! - `machine`: the window, picture, sound and gamepads (feature `desktop`), or none of them.
 //! - `imports`: what `crate::cxx` otherwise gets from C++.
 
 pub(crate) mod imports;
+#[cfg(feature = "desktop")]
+#[path = "desktop.rs"]
+mod machine;
+#[cfg(not(feature = "desktop"))]
+#[path = "headless.rs"]
+mod machine;
 
 pub mod functions;
 pub mod libultra;
+#[cfg_attr(target_family = "wasm", path = "memory_wasm.rs")]
 pub mod memory;
 pub mod rom;
 pub mod tlb;
@@ -107,16 +115,7 @@ fn quit() {
 /// couldn't start.
 pub fn run(game: Game, rom: Vec<u8>, data_folder: PathBuf, lockstep: Config) -> Result<(), String> {
     LOCKSTEP.configure(lockstep);
-    let (width, height) = game.window;
-    recomp_shell::window::open(
-        game.title,
-        game.app_id,
-        width,
-        height,
-        recomp_shell::window::System::Any,
-    )?;
-    recomp_shell::pads::start();
-    recomp_shell::audio::open();
+    machine::open(&game)?;
 
     if GAME.set(game).is_err() || ROM.set(rom).is_err() {
         return Err("a game is already running".to_owned());
@@ -136,7 +135,7 @@ pub fn run(game: Game, rom: Vec<u8>, data_folder: PathBuf, lockstep: Config) -> 
 
     while !EXITED.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(1));
-        if !recomp_shell::poll() {
+        if !machine::poll() {
             quit();
         }
     }

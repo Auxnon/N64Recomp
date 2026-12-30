@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use recomp_abi::{Gpr, RecompContext, recomp_export, reg};
 
+use super::machine;
 use crate::cxx::events::EVENTS;
 use crate::cxx::sched::SCHEDULER;
 use crate::cxx::tasks::recomp_rs_submit_rsp_task;
@@ -21,7 +22,7 @@ static AUDIO_RATE: AtomicU32 = AtomicU32::new(48000);
 
 pub fn set_audio_rate(rate: u32) {
     AUDIO_RATE.store(rate, Ordering::Relaxed);
-    recomp_shell::audio::set_rate(rate);
+    machine::set_audio_rate(rate);
 }
 
 /// A 32-bit result, sign-extended.
@@ -229,13 +230,13 @@ recomp_export! {
         let samples: Vec<i16> = (0..2 * frames)
             .map(|n| mem.read_i16(address.wrapping_add(2 * n)))
             .collect();
-        recomp_shell::audio::queue(&samples);
+        machine::queue_audio(&samples);
         ctx.r[reg::V0] = 0;
     }
 
     /// `u32 osAiGetLength(void)`: the bytes still to be played.
     fn osAiGetLength_recomp(_mem: &GuestMemory, ctx: &mut RecompContext) {
-        let queued = 4 * recomp_shell::audio::queued_frames() as u32;
+        let queued = 4 * machine::queued_audio_frames() as u32;
         let per_vi = AUDIO_RATE.load(Ordering::Relaxed) / 60;
         let ahead = (AUDIO_AHEAD * 2.0 * per_vi as f32) as u32;
         ctx.r[reg::V0] = queued.saturating_sub(ahead).into();

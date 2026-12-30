@@ -11,6 +11,9 @@
 //! raised with `resume_unwind` (so no panic message) and caught at the thread's entry. It
 //! unwinds through recompiled code and the C++ still between, which is why every function on
 //! that path is `extern "C-unwind"`.
+//!
+//! Where Rust can't unwind (`panic = "abort"`, as on WebAssembly), such a thread hands over to
+//! the next one where it is, and then sleeps for good.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
@@ -39,7 +42,8 @@ pub struct ThreadTerminated;
 
 /// Ends the calling game thread: unwinds to its entry, or to [`run_entrypoint`] on the main
 /// thread.
-pub fn terminate_this_thread() -> ! {
+#[cfg(panic = "unwind")]
+fn unwind_this_thread() -> ! {
     panic::resume_unwind(Box::new(ThreadTerminated))
 }
 
@@ -85,6 +89,8 @@ thread_local! {
     static IS_GAME_THREAD: Cell<bool> = const { Cell::new(false) };
     /// This host thread's `OSThread`; null on the main thread.
     static THREAD_SELF: Cell<Ptr> = const { Cell::new(0) };
+    /// Its context's id.
+    static THREAD_ID: Cell<u64> = const { Cell::new(0) };
 }
 
 /// The host threads behind the scheduler: its [`Host`] in a game.
@@ -299,6 +305,7 @@ impl<P: Platform> Scheduler<Threads<P>> {
 
     fn thread_main(&self, mem: GuestMemory<'static>, t: Ptr, entry: Ptr, arg: Ptr, id: u64) {
         THREAD_SELF.set(t);
+        THREAD_ID.set(id);
         IS_GAME_THREAD.set(true);
         self.host.context(id).initialized.signal();
 
@@ -311,14 +318,36 @@ impl<P: Platform> Scheduler<Threads<P>> {
             catch_terminated(|| self.host.platform.run_thread_function(&mem, entry, sp, arg));
         }
 
-        // If the thread returned or ended itself (rather than being destroyed or replaced by
-        // another), it's gone now: let the next one run.
-        if context_id(&mem, t) == id {
-            set_context_id(&mem, t, 0);
-            self.host.run_next_thread(self, &mem);
-        }
-
+        self.thread_ended(&mem, t, id);
         self.host.cleanup_thread(id);
+    }
+
+    /// If the thread returned or ended itself (rather than being destroyed or replaced by
+    /// another), it's gone now: lets the next one run.
+    fn thread_ended(&self, mem: &GuestMemory, t: Ptr, id: u64) {
+        if context_id(mem, t) == id {
+            set_context_id(mem, t, 0);
+            self.host.run_next_thread(self, mem);
+        }
+    }
+
+    /// Ends the calling game thread, or the game's entry point on the main thread.
+    fn terminate_this_thread(&self, mem: &GuestMemory) -> ! {
+        #[cfg(panic = "unwind")]
+        {
+            let _ = mem;
+            unwind_this_thread()
+        }
+        #[cfg(not(panic = "unwind"))]
+        {
+            let t = self.host.this_thread();
+            if t != 0 {
+                self.thread_ended(mem, t, THREAD_ID.get());
+            }
+            loop {
+                std::thread::park();
+            }
+        }
     }
 
     /// `osStartThread(t)`.
@@ -334,7 +363,7 @@ impl<P: Platform> Scheduler<Threads<P>> {
             // On an N64 this call never returns: the boot code isn't a thread, so nothing
             // comes back to it. In lockstep mode it must not run on beside the new thread.
             if self.host.events().is_some() {
-                terminate_this_thread();
+                self.terminate_this_thread(mem);
             }
         }
     }
@@ -355,7 +384,7 @@ impl<P: Platform> Scheduler<Threads<P>> {
         let this = self.host.this_thread();
         let t = if t == 0 { this } else { t };
         if t == this {
-            terminate_this_thread();
+            self.terminate_this_thread(mem);
         }
         if state(mem, t) != ThreadState::Stopped as u16 {
             let queue = mem.read_i32(field(t, thread::QUEUE));

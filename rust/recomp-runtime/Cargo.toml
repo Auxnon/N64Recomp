@@ -19,8 +19,10 @@ recomp-abi = { path = "../recomp-abi" }
 recomp-lockstep = { path = "../recomp-lockstep" }
 recomp-render = { path = "../recomp-render", optional = true }
 recomp-shell = { path = "../recomp-shell", optional = true }
-libc = { version = "0.2", optional = true }
 twox-hash = { version = "2.1", optional = true, default-features = false, features = ["xxhash3_64"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
 
 [features]
 default = ["tlb-stub", "scheduler"]
@@ -32,8 +34,11 @@ tlb-stub = []
 # The scheduler's C exports (osSendMesg, osRecvMesg, ...; src/cxx/sched.rs), which need
 # threads.cpp's host threads. Off in recomp-runtime-ctest, which stands in for osSendMesg.
 scheduler = []
-# Everything else a game needs (src/host), for one with no C++ runtime at all.
-host = ["scheduler", "fast3d", "dep:recomp-shell", "dep:libc", "dep:twox-hash"]
+# Everything else a game needs (src/host), for one with no C++ runtime at all. Alone it has no
+# picture, sound or input, as for tests and, so far, for WebAssembly.
+host = ["scheduler", "dep:libc", "dep:twox-hash"]
+# The same with a window, sound and gamepads.
+desktop = ["host", "fast3d", "dep:recomp-shell"]
 
 # `cargo test -p recomp-runtime --features host --test host`
 [[test]]

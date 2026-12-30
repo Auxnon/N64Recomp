@@ -92,24 +92,38 @@ typedef uint64_t gpr;
 #define SUB32(a, b) \
     ((gpr)(int32_t)((a) - (b)))
 
+// The host address of a guest address.
+#if defined(__wasm__)
+// WebAssembly can't show the same memory at two addresses, as the TLB does, so each guest page
+// is looked up: the table has what to add to a guest address to get the host's.
+extern uint32_t recomp_pages[1 << 20];
+static inline uint8_t* recomp_host_address(gpr address) {
+    uint32_t guest = (uint32_t)address;
+    return (uint8_t*)(guest + recomp_pages[guest >> 12]);
+}
+#define HOST_ADDRESS(address) recomp_host_address(address)
+#else
+#define HOST_ADDRESS(address) (rdram + ((address) - 0xFFFFFFFF80000000))
+#endif
+
 #define MEM_W(offset, reg) \
-    (*(int32_t*)(rdram + ((((reg) + (offset))) - 0xFFFFFFFF80000000)))
+    (*(int32_t*)HOST_ADDRESS((((reg) + (offset)))))
 
 #define MEM_H(offset, reg) \
-    (*(int16_t*)(rdram + ((((reg) + (offset)) ^ 2) - 0xFFFFFFFF80000000)))
+    (*(int16_t*)HOST_ADDRESS((((reg) + (offset)) ^ 2)))
 
 #define MEM_B(offset, reg) \
-    (*(int8_t*)(rdram + ((((reg) + (offset)) ^ 3) - 0xFFFFFFFF80000000)))
+    (*(int8_t*)HOST_ADDRESS((((reg) + (offset)) ^ 3)))
 
 #define MEM_HU(offset, reg) \
-    (*(uint16_t*)(rdram + ((((reg) + (offset)) ^ 2) - 0xFFFFFFFF80000000)))
+    (*(uint16_t*)HOST_ADDRESS((((reg) + (offset)) ^ 2)))
 
 #define MEM_BU(offset, reg) \
-    (*(uint8_t*)(rdram + ((((reg) + (offset)) ^ 3) - 0xFFFFFFFF80000000)))
+    (*(uint8_t*)HOST_ADDRESS((((reg) + (offset)) ^ 3)))
 
 #define SD(val, offset, reg) { \
-    *(uint32_t*)(rdram + ((((reg) + (offset) + 4)) - 0xFFFFFFFF80000000)) = (uint32_t)((gpr)(val) >> 0); \
-    *(uint32_t*)(rdram + ((((reg) + (offset) + 0)) - 0xFFFFFFFF80000000)) = (uint32_t)((gpr)(val) >> 32); \
+    *(uint32_t*)HOST_ADDRESS((((reg) + (offset) + 4))) = (uint32_t)((gpr)(val) >> 0); \
+    *(uint32_t*)HOST_ADDRESS((((reg) + (offset) + 0))) = (uint32_t)((gpr)(val) >> 32); \
 }
 
 static inline uint64_t load_doubleword(uint8_t* rdram, gpr reg, gpr offset) {
@@ -347,51 +361,68 @@ static inline void set_cop1_cs(uint32_t val) {
 #define CVT_S_D(val) \
     ((float)(val))
 
+// Float to integer conversions. C leaves it open what one that doesn't fit gives, and machines
+// differ (x86 gives the lowest integer, ARM and WebAssembly the nearest). These always give the
+// lowest, also for NaN, so that the game runs the same everywhere.
+static inline int32_t do_trunc_w_s(float val) {
+    return val >= -0x1p31f && val < 0x1p31f ? (int32_t)val : INT32_MIN;
+}
+
+static inline int32_t do_trunc_w_d(double val) {
+    return val >= -0x1p31 && val < 0x1p31 ? (int32_t)val : INT32_MIN;
+}
+
+static inline int64_t do_trunc_l_s(float val) {
+    return val >= -0x1p63f && val < 0x1p63f ? (int64_t)val : INT64_MIN;
+}
+
+static inline int64_t do_trunc_l_d(double val) {
+    return val >= -0x1p63 && val < 0x1p63 ? (int64_t)val : INT64_MIN;
+}
+
 #define TRUNC_W_S(val) \
-    ((int32_t)(val))
+    do_trunc_w_s(val)
 
 #define TRUNC_W_D(val) \
-    ((int32_t)(val))
+    do_trunc_w_d(val)
 
 #define TRUNC_L_S(val) \
-    ((int64_t)(val))
+    do_trunc_l_s(val)
 
 #define TRUNC_L_D(val) \
-    ((int64_t)(val))
+    do_trunc_l_d(val)
 
 #define DEFAULT_ROUNDING_MODE 0
 
-static inline int32_t do_cvt_w_s(float val) {
-    // Rounding mode aware float to 32-bit int conversion.
-    return (int32_t)lrintf(val);
-}
-
-#define CVT_W_S(val) \
-    do_cvt_w_s(val)
+// These round as the rounding mode says.
 
 static inline int64_t do_cvt_l_s(float val) {
-    // Rounding mode aware float to 64-bit int conversion.
-    return (int64_t)llrintf(val);
+    return val >= -0x1p63f && val < 0x1p63f ? (int64_t)llrintf(val) : INT64_MIN;
 }
 
 #define CVT_L_S(val) \
     do_cvt_l_s(val);
 
-static inline int32_t do_cvt_w_d(double val) {
-    // Rounding mode aware double to 32-bit int conversion.
-    return (int32_t)lrint(val);
-}
-
-#define CVT_W_D(val) \
-    do_cvt_w_d(val)
-
 static inline int64_t do_cvt_l_d(double val) {
-    // Rounding mode aware double to 64-bit int conversion.
-    return (int64_t)llrint(val);
+    return val >= -0x1p63 && val < 0x1p63 ? (int64_t)llrint(val) : INT64_MIN;
 }
 
 #define CVT_L_D(val) \
     do_cvt_l_d(val)
+
+static inline int32_t do_cvt_w_s(float val) {
+    return (int32_t)do_cvt_l_s(val);
+}
+
+#define CVT_W_S(val) \
+    do_cvt_w_s(val)
+
+static inline int32_t do_cvt_w_d(double val) {
+    return (int32_t)do_cvt_l_d(val);
+}
+
+#define CVT_W_D(val) \
+    do_cvt_w_d(val)
 
 #define NAN_CHECK(val) \
     assert(val == val)

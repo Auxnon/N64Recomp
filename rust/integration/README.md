@@ -113,7 +113,7 @@ What to expect:
 
 [gauntlet-legends-recomp](https://github.com/Auxnon/gauntlet-legends-recomp) (expected at
 `../gauntlet-legends-recomp`) needs nothing from this folder: it is a cargo program on
-`recomp-runtime` with the `host` feature, which replaces the last of N64ModernRuntime for a game
+`recomp-runtime` with the `desktop` feature, which replaces the last of N64ModernRuntime for a game
 with neither mods nor menus. `cargo build --release` there also compiles the game's recompiled C.
 
 A game like it has:

@@ -14,6 +14,8 @@
 mod context;
 pub mod export;
 mod memory;
+#[cfg(target_family = "wasm")]
+pub mod pages;
 
 pub use context::{Fpr, Gpr, RecompContext, reg};
 pub use export::{GameFn, RecompFunc, guest_memory, install_guest_memory};

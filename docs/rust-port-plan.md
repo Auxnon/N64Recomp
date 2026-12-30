@@ -240,7 +240,7 @@ Which side hosts the build:
    by their C names (`osSendMesg`). No other module touches C. It shrinks as those parts are
    ported.
 6. In `recomp-runtime/src/host/`, for games with no C++: reserving and aliasing the game's memory
-   (`memory.rs`), and reading the recompiler's function table and answering the calls recompiled
+   (`memory.rs`; on WebAssembly `memory_wasm.rs` and `recomp-abi`'s `pages.rs`), and reading the recompiler's function table and answering the calls recompiled
    code makes with plain C arguments, such as `get_function` (`functions.rs`). A game's own code
    needs one wrapper more, to call recompiled functions by name.
 
@@ -568,6 +568,32 @@ Notes:
   - explicit FP rounding in place of `fenv`
   - a function table in place of weak-symbol patching
 - Measure build time and frame time on MM before going any further.
+
+### Phase 7: in a browser
+
+So that a friend can join a game of Gauntlet without building anything.
+
+- **Step 1 (2026-12-30): the game runs in WebAssembly, and is the same there.** Without picture,
+  sound or network, in Node (Chrome's engine; not tried in a browser yet).
+  - Built for `wasm32-wasip1-threads`, so game threads stay threads. `rust/wasm/wasi.mjs` is the
+    part of WASI that needs, and `rust/wasm/node.mjs` runs a program with it, each thread in a
+    worker.
+  - `recomp-runtime`'s `host` feature alone is the runtime without a window; `desktop` adds it.
+  - WebAssembly can't show memory at two addresses, so on it `recomp.h` looks up each guest page
+    (`recomp_pages`), and the TLB changes that table.
+  - Rust can't unwind there. A thread that ends itself hands over and then sleeps for good.
+  - **Float to integer:** what doesn't fit gives the lowest integer on x86 and the nearest one in
+    WebAssembly and on ARM. `recomp.h` now always gives the lowest.
+  - **Result:** the game's memory was the same as on Linux after each of 65,000 frames, in five
+    games of random play, and the headless game runs at some 440 frames a second (950 natively).
+    `tools/wasm-check.sh` in Gauntlet's repo repeats the comparison.
+  - **NaN:** its bits differ between x86 and ARM, also in WebAssembly. An instrumented build found
+    none in 45,000 frames, nor a conversion that doesn't fit, but those reached only about half
+    of the game's float instructions.
+- Still to do: the picture (fast3d on WebGPU or WebGL), the network (WebRTC, as browsers have no
+  UDP), choosing the ROM, input and sound, and the check on return addresses that
+  `cxx/state.rs` makes before it takes over another machine's game, which has no counterpart in
+  WebAssembly.
 
 ## Open decisions
 

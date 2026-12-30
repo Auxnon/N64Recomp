@@ -7,6 +7,7 @@
 //! its registers and RDRAM have to change.
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};

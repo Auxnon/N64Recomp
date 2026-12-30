@@ -626,7 +626,10 @@ So that a friend can join a game of Gauntlet without building anything.
     given wrong inputs on purpose, after which it got back in step by itself. Joining, leaving and
     a hidden tab were tried in Chrome, all on one machine.
   - From other machines a browser wants HTTPS (for shared memory and WebGPU), which `serve.mjs`
-    doesn't do. WebSocket is TCP, so a lost packet delays those behind it; WebRTC wouldn't.
+    leaves to a proxy in front. Under any name but localhost it takes an access code, as the folder
+    holds the game's code (`site.mjs`). Tried behind a TLS proxy with a round trip of some 75 ms:
+    both at 60 frames a second, with an input delay of 4 frames. Not yet over the internet.
+  - WebSocket is TCP, so a lost packet delays those behind it; WebRTC wouldn't.
   - A browser and a desktop game can't play together yet: nothing joins the relay to UDP.
 - Still to do: sound, keeping saves, WebRTC, and the check on return addresses that
   `cxx/state.rs` makes before it takes over another machine's game, which has no counterpart in

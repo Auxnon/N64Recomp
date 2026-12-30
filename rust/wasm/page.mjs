@@ -16,6 +16,20 @@ const GAME_MEMORY = 8 * 2 ** 20;
 /** For files the game writes. */
 const FILE_SPACE = 64 * 2 ** 20;
 
+/**
+ * An address for a module here that needs no network, and nor do the modules it imports. A game
+ * can start a thread at any time, and a server far away would be slow, or gone.
+ */
+async function kept(name) {
+    const response = await fetch(new URL(name, import.meta.url));
+    if (!response.ok) throw new Error(`${name} can't be loaded (${response.status}).`);
+    let source = await response.text();
+    for (const [whole, imported] of source.matchAll(/ from '(\.\/[^']+)'/g)) {
+        source = source.replace(whole, ` from '${await kept(imported)}'`);
+    }
+    return URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+}
+
 /** Why this browser can't run games, or null. */
 export async function missing() {
     if (!globalThis.crossOriginIsolated) {
@@ -95,8 +109,8 @@ export async function start(options) {
         print(what);
         end(134);
     };
-    const add = (name) => {
-        const worker = new Worker(new URL(name, import.meta.url), { type: 'module' });
+    const add = (name, url = new URL(name, import.meta.url)) => {
+        const worker = new Worker(url, { type: 'module' });
         workers.add(worker);
         worker.onerror = (e) => broken(`${name}: ${e.message} (${e.filename}:${e.lineno})`);
         return worker;
@@ -106,6 +120,7 @@ export async function start(options) {
         initial: FIRST_PAGES, maximum: MOST_PAGES, shared: true,
     });
     const sync = new Int32Array(new SharedArrayBuffer(8));
+    const thread = await kept('./thread.mjs');
     const renderer = add('./renderer.mjs');
     await new Promise((ready) => {
         renderer.onmessage = ({ data }) => {
@@ -133,9 +148,9 @@ export async function start(options) {
         env: Object.entries({ ...options.env, ...options.net?.env }).map(([name, value]) => `${name}=${value}`),
         start: performance.timeOrigin,
     };
-    const startThread = (thread) => {
+    const startThread = (start) => {
         if (ended) return;
-        const worker = add('./thread.mjs');
+        const worker = add('./thread.mjs', thread);
         worker.onmessage = ({ data }) => {
             if (data.start) startThread(data.start);
             if (data.print !== undefined) print(data.print);
@@ -151,7 +166,7 @@ export async function start(options) {
         const channel = options.net && new MessageChannel();
         if (channel) options.net.worker.postMessage({ port: channel.port1 }, [channel.port1]);
         const ports = [port2, ...channel ? [channel.port2] : []];
-        worker.postMessage({ ...shared, thread, renderer: port2, net: channel?.port2 }, ports);
+        worker.postMessage({ ...shared, thread: start, renderer: port2, net: channel?.port2 }, ports);
     };
     startThread(null);
 

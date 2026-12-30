@@ -71,6 +71,40 @@ test('other sites and messages that are too long are turned away', async (t) => 
     assert.equal(await host.next(), 'closed');
 });
 
+test('a message that comes in parts is put together', async (t) => {
+    const server = http.createServer();
+    relay(server);
+    await new Promise((ready) => server.listen(0, '127.0.0.1', ready));
+    t.after(() => server.close());
+    const { port } = server.address();
+    const raw = (query) => new Promise((then) => {
+        http.get({
+            host: '127.0.0.1', port, path: `/net?${query}`, headers: {
+                origin: `http://127.0.0.1:${port}`, connection: 'Upgrade', upgrade: 'websocket',
+                'sec-websocket-key': 'x',
+            },
+        }).on('upgrade', (_, socket, first) => then([socket, first]));
+    });
+    const came = (socket) => new Promise((then) => socket.once('data', then));
+    const [host, first] = await raw('host');
+    const { code } = JSON.parse((first.length ? first : await came(host)).subarray(2));
+    const [one] = await raw(`join=${code}`);
+    const part = (head, text) => Buffer.concat([
+        Buffer.from([head, 0x80 | text.length, 0, 0, 0, 0]), Buffer.from(text),
+    ]);
+    const heard = came(host);
+    // With a ping in the middle, which may be there.
+    for (const piece of [part(0x02, '\0\0\0\0he'), part(0x89, ''), part(0x00, 'll'), part(0x80, 'o')]) {
+        one.write(piece);
+    }
+    assert.deepEqual((await heard).subarray(2), Buffer.from('\0\0\0\x01hello'));
+    // Going without a word is noticed too.
+    const gone = came(host);
+    one.destroy();
+    assert.deepEqual((await gone).subarray(2), Buffer.from('\0\0\0\x01'));
+    host.destroy();
+});
+
 test('the ring keeps the order, drops what does not fit, and goes round', () => {
     const memory = Ring.memory();
     const [writer, reader] = [new Ring(memory), new Ring(memory)];

@@ -143,6 +143,11 @@
         addEventListener('resize', () => globalThis.game.resize(...fit()));
     };
 
+    // Not every server sends people on to HTTPS, which `missing` would complain about.
+    if (!isSecureContext && location.protocol === 'http:') {
+        location.protocol = 'https:';
+        await new Promise(() => {});
+    }
     const problem = await missing();
     if (problem) {
         say(problem);

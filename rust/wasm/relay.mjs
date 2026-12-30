@@ -21,13 +21,15 @@ const CODE_LENGTH = 5;
 /** Networks forget connections with nothing on them. */
 const PING_EVERY = 20_000;
 
-const [TEXT, BINARY, CLOSE, PING, PONG] = [1, 2, 8, 9, 10];
+const [MORE, TEXT, BINARY, CLOSE, PING, PONG] = [0, 1, 2, 8, 9, 10];
 
-/** The server's side of a WebSocket, for small messages in one piece. */
+/** The server's side of a WebSocket, for small messages. */
 class Connection {
     constructor(socket) {
         this.socket = socket;
         this.rest = Buffer.alloc(0);
+        /** The kind and the parts so far of a message that comes in several. */
+        this.partial = null;
         this.closed = false;
         this.answered = true;
         this.onmessage = this.onclose = () => {};
@@ -35,6 +37,8 @@ class Connection {
         socket.setTimeout(0);
         socket.on('data', (data) => this.read(data));
         socket.on('error', () => {});
+        // node:http leaves its side open when the other one goes, as when a browser is killed.
+        socket.on('end', () => this.end());
         socket.on('close', () => this.end());
         this.pings = setInterval(() => {
             if (!this.answered) return this.end();
@@ -79,6 +83,7 @@ class Connection {
     read(data) {
         this.rest = Buffer.concat([this.rest, data]);
         while (!this.closed && this.rest.length >= 2) {
+            const last = (this.rest[0] & 0x80) !== 0;
             const kind = this.rest[0] & 15;
             let length = this.rest[1] & 127;
             let at = 2;
@@ -87,8 +92,8 @@ class Connection {
                 length = this.rest.readUInt16BE(2);
                 at = 4;
             }
-            // Whole messages only, and browsers always mask theirs.
-            const fine = (this.rest[0] & 0xF0) === 0x80 && this.rest[1] & 0x80 && length <= MOST;
+            // Browsers always mask theirs, and no extension was agreed on.
+            const fine = (this.rest[0] & 0x70) === 0 && this.rest[1] & 0x80 && length <= MOST;
             if (!fine) return this.end();
             if (this.rest.length < at + 4 + length) return;
             const mask = this.rest.subarray(at, at + 4);
@@ -98,13 +103,21 @@ class Connection {
             if (kind === CLOSE) return this.close();
             if (kind === PING) this.write(PONG, bytes);
             if (kind === PONG) this.answered = true;
-            if (kind === BINARY) this.onmessage(bytes);
+            if (kind > BINARY) continue;
+            // A proxy on the way may have split it.
+            if ((kind === MORE) !== (this.partial !== null)) return this.end();
+            const parts = this.partial?.parts ?? [];
+            const whole = this.partial?.kind ?? kind;
+            parts.push(bytes);
+            if (parts.reduce((sum, part) => sum + part.length, 0) > MOST) return this.end();
+            this.partial = last ? null : { kind: whole, parts };
+            if (last && whole === BINARY) this.onmessage(Buffer.concat(parts));
         }
     }
 }
 
-/** Has `server` (node:http's) pass datagrams on at `path`. */
-export function relay(server, path = '/net') {
+/** Has `server` (node:http's) pass datagrams on at `path`, for the requests that are `allowed`. */
+export function relay(server, { path = '/net', allowed = () => true } = {}) {
     /** By code: the players by number. */
     const games = new Map();
     const nothing = Buffer.alloc(0);
@@ -172,7 +185,8 @@ export function relay(server, path = '/net') {
         }
         const key = request.headers['sec-websocket-key'];
         // Not for other sites' pages.
-        if (url.pathname !== path || !key || origin !== request.headers.host) {
+        const own = origin === request.headers.host && allowed(request);
+        if (url.pathname !== path || !key || !own) {
             return socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
         }
         const accept = createHash('sha1')

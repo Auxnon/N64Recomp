@@ -22,3 +22,10 @@ cp "$here"/index.html "$here"/{page,thread,renderer,renderer-messages,files,inpu
 cp "$game" "$folder/game.wasm"
 node -e 'console.log(JSON.stringify({ title: process.argv[1], keys: process.argv[2] }))' \
     "$title" "${KEYS:-}" > "$folder/game.json"
+# Smaller to send (site.mjs does if there is one).
+node -e '
+    const [fs, zlib] = [require("fs"), require("zlib")], { constants } = zlib;
+    for (const file of process.argv.slice(1)) {
+        const params = { [constants.BROTLI_PARAM_QUALITY]: 9, [constants.BROTLI_PARAM_LGWIN]: 24 };
+        fs.writeFileSync(`${file}.br`, zlib.brotliCompressSync(fs.readFileSync(file), { params }));
+    }' "$folder/game.wasm" "$folder"/renderer/recomp_web{_bg.wasm,.js}

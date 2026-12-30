@@ -1,0 +1,154 @@
+//! What to do, from the environment. Any of these turns deterministic mode on:
+//!
+//! - `RECOMP_LOCKSTEP=1`: just that.
+//! - `RECOMP_RECORD=<file>`: write every frame's inputs there.
+//! - `RECOMP_REPLAY=<file>`: take them from there; when it ends, from the controllers.
+//! - `RECOMP_INPUT_SCRIPT=<presses>`: add presses at set frames ([`crate::input::Script`]).
+//! - `RECOMP_INPUT_MONKEY=<seed>[@<frame>]`: random presses, from that frame.
+//! - `RECOMP_HASH_LOG=<file>`: write a hash of RDRAM every `RECOMP_HASH_EVERY` frames
+//!   (default 1), and with `RECOMP_HASH_PAGES=1` one for each page that changed.
+//!
+//! And in that mode:
+//!
+//! - `RECOMP_STOP_FRAME=<n>`: exit at frame `n`.
+//! - `RECOMP_UNTHROTTLED=1`: run as fast as it can rather than 60 frames a second.
+//! - `RECOMP_RDRAM_DUMP=<frame>:<file>[,...]`: write RDRAM to a file at that frame.
+
+use std::path::PathBuf;
+
+use crate::input::Script;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Config {
+    pub enabled: bool,
+    pub record: Option<PathBuf>,
+    pub replay: Option<PathBuf>,
+    pub script: Script,
+    /// The seed and the first frame.
+    pub monkey: Option<(u64, u64)>,
+    pub hash_log: Option<PathBuf>,
+    pub hash_every: u64,
+    pub hash_pages: bool,
+    pub stop_frame: Option<u64>,
+    pub unthrottled: bool,
+    pub dumps: Vec<(u64, PathBuf)>,
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self, String> {
+        Self::from_vars(|name| std::env::var(name).ok())
+    }
+
+    /// Reads the variables through `var`, treating an empty one as unset.
+    pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let var = |name: &str| var(name).filter(|value| !value.trim().is_empty());
+        let flag = |name: &str| var(name).is_some_and(|value| value.trim() != "0");
+        let path = |name: &str| var(name).map(PathBuf::from);
+        let number = |name: &str, value: &str| {
+            value
+                .trim()
+                .parse::<u64>()
+                .map_err(|_| format!("{name}: `{value}` isn't a number"))
+        };
+        let optional = |name: &str| var(name).map(|v| number(name, &v)).transpose();
+
+        let monkey = var("RECOMP_INPUT_MONKEY")
+            .map(|value| {
+                let (seed, from) = value.split_once('@').unwrap_or((&value, "0"));
+                Ok::<_, String>((
+                    number("RECOMP_INPUT_MONKEY", seed)?,
+                    number("RECOMP_INPUT_MONKEY", from)?,
+                ))
+            })
+            .transpose()?;
+        let dumps = var("RECOMP_RDRAM_DUMP")
+            .unwrap_or_default()
+            .split(',')
+            .filter(|item| !item.is_empty())
+            .map(|item| {
+                let (frame, file) = item
+                    .split_once(':')
+                    .ok_or("RECOMP_RDRAM_DUMP: expected <frame>:<file>")?;
+                Ok::<_, String>((number("RECOMP_RDRAM_DUMP", frame)?, PathBuf::from(file)))
+            })
+            .collect::<Result<_, _>>()?;
+        let script = var("RECOMP_INPUT_SCRIPT");
+        let mut config = Self {
+            enabled: flag("RECOMP_LOCKSTEP"),
+            record: path("RECOMP_RECORD"),
+            replay: path("RECOMP_REPLAY"),
+            script: Script::parse(script.as_deref().unwrap_or(""))?,
+            monkey,
+            hash_log: path("RECOMP_HASH_LOG"),
+            hash_every: optional("RECOMP_HASH_EVERY")?.unwrap_or(1).max(1),
+            hash_pages: flag("RECOMP_HASH_PAGES"),
+            stop_frame: optional("RECOMP_STOP_FRAME")?,
+            unthrottled: flag("RECOMP_UNTHROTTLED"),
+            dumps,
+        };
+        config.enabled |= config.record.is_some()
+            || config.replay.is_some()
+            || script.is_some()
+            || config.monkey.is_some()
+            || config.hash_log.is_some();
+        Ok(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(vars: &[(&str, &str)]) -> Result<Config, String> {
+        Config::from_vars(|name| {
+            vars.iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| (*v).to_string())
+        })
+    }
+
+    #[test]
+    fn off_unless_asked() {
+        for vars in [
+            &[][..],
+            &[("RECOMP_LOCKSTEP", "0")],
+            &[("RECOMP_RECORD", "")],
+            &[("RECOMP_UNTHROTTLED", "1")],
+        ] {
+            assert!(!config(vars).unwrap().enabled, "{vars:?}");
+        }
+        for vars in [
+            [("RECOMP_LOCKSTEP", "1")],
+            [("RECOMP_RECORD", "a")],
+            [("RECOMP_REPLAY", "a")],
+            [("RECOMP_INPUT_SCRIPT", "1:A")],
+            [("RECOMP_INPUT_MONKEY", "7")],
+            [("RECOMP_HASH_LOG", "a")],
+        ] {
+            assert!(config(&vars).unwrap().enabled, "{vars:?}");
+        }
+    }
+
+    #[test]
+    fn values_are_read_and_bad_ones_refused() {
+        let c = config(&[
+            ("RECOMP_INPUT_MONKEY", "7@600"),
+            ("RECOMP_HASH_EVERY", "0"),
+            ("RECOMP_STOP_FRAME", "900"),
+            ("RECOMP_RDRAM_DUMP", "5:x,6:y"),
+        ])
+        .unwrap();
+        assert_eq!(c.monkey, Some((7, 600)));
+        assert_eq!(c.hash_every, 1);
+        assert_eq!(c.stop_frame, Some(900));
+        assert_eq!(c.dumps, [(5, "x".into()), (6, "y".into())]);
+        for bad in [
+            ("RECOMP_STOP_FRAME", "soon"),
+            ("RECOMP_INPUT_MONKEY", "x"),
+            ("RECOMP_INPUT_SCRIPT", "A"),
+            ("RECOMP_RDRAM_DUMP", "5"),
+        ] {
+            assert!(config(&[bad]).is_err(), "{bad:?}");
+        }
+    }
+}

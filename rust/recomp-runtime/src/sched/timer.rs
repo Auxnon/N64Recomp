@@ -16,8 +16,8 @@
 //! stays consistent the two behave the same.
 
 use std::collections::BTreeSet;
-use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -162,6 +162,24 @@ fn entry(mem: &GuestMemory, t: Ptr) -> Entry {
     (read_host_u64(mem, field(t, os_timer::TIMESTAMP)), t as u32)
 }
 
+/// Fills in the `OSTimer` at `t`, set at `now`; returns the ticks until it first fires.
+pub fn write_timer(
+    mem: &GuestMemory,
+    t: Ptr,
+    countdown: u64,
+    interval: u64,
+    mq: Ptr,
+    msg: i32,
+    now: u64,
+) -> u64 {
+    let delay = if countdown == 0 { interval } else { countdown };
+    write_host_u64(mem, field(t, os_timer::TIMESTAMP), delay.wrapping_add(now));
+    write_host_u64(mem, field(t, os_timer::INTERVAL), interval);
+    mem.write_u32(field(t, os_timer::MQ), mq as u32);
+    mem.write_u32(field(t, os_timer::MSG), msg as u32);
+    delay
+}
+
 impl<H: TimerHost> Timers<H> {
     pub const fn new(host: H) -> Self {
         Self {
@@ -187,17 +205,24 @@ impl<H: TimerHost> Timers<H> {
         mq: Ptr,
         msg: i32,
     ) -> i32 {
-        let delay = if countdown == 0 { interval } else { countdown };
-        write_host_u64(
-            mem,
-            field(t, os_timer::TIMESTAMP),
-            delay.wrapping_add(self.clock.ticks()),
-        );
-        write_host_u64(mem, field(t, os_timer::INTERVAL), interval);
-        mem.write_u32(field(t, os_timer::MQ), mq as u32);
-        mem.write_u32(field(t, os_timer::MSG), msg as u32);
+        write_timer(mem, t, countdown, interval, mq, msg, self.clock.ticks());
         self.actions.push(Action::Add(t));
         0
+    }
+
+    /// Sends timer `t`'s message, which is due, and sets its next time if it repeats; returns
+    /// the interval then (lockstep mode).
+    pub fn fire(&self, mem: &GuestMemory, t: Ptr, now: u64) -> Option<u64> {
+        let mq = mem.read_i32(field(t, os_timer::MQ));
+        let msg = mem.read_i32(field(t, os_timer::MSG));
+        self.host.send_mesg(mem, mq, msg);
+        let interval = read_host_u64(mem, field(t, os_timer::INTERVAL));
+        if interval == 0 {
+            return None;
+        }
+        let next = interval.wrapping_add(now);
+        write_host_u64(mem, field(t, os_timer::TIMESTAMP), next);
+        Some(interval)
     }
 
     /// `osStopTimer(t)`: always 0, as in the C++ (which doesn't wait to learn whether the timer
@@ -290,4 +315,3 @@ impl<H: TimerHost> Timers<H> {
         }
     }
 }
-

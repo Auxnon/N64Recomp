@@ -1,0 +1,274 @@
+//! Lockstep mode's connection to the game (`recomp_lockstep`): the virtual clock's events run
+//! here, on whichever game thread is waiting.
+//!
+//! With it on, the VI thread ends once the game starts, the timer and RSP threads get nothing
+//! to do, and the graphics thread only draws: every message the game would have had from them
+//! is an event on the virtual clock instead, posted to the scheduler's queue of external
+//! messages in clock order. The controllers are read once per VI.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use recomp_abi::GuestMemory;
+use recomp_lockstep::clock::{Event, TICKS_PER_VI, VirtualTime, micros};
+use recomp_lockstep::config::Config;
+use recomp_lockstep::input::{Frame, Pad};
+use recomp_lockstep::session::{Outcome, Session};
+
+use super::Device;
+use super::events::EVENTS;
+use super::tasks::TASKS;
+use super::timer::TIMERS;
+use crate::sched::tasks::{M_GFXTASK, OsTask};
+use crate::sched::timer::write_timer;
+use crate::sched::{GameEvents, Ptr};
+use crate::sync::{Semaphore, lock};
+
+unsafe extern "C" {
+    fn _exit(status: i32) -> !;
+}
+
+/// How long each call that could be in a polling loop takes. Only its being more than zero
+/// matters much: it is what ends the loop.
+const CALL_TICKS: u64 = micros(1);
+/// How long a graphics task keeps the RSP and the RDP. Real tasks take most of a frame; short
+/// ones let the game run at its full rate, as it does outside lockstep mode.
+const SP_TICKS: u64 = micros(100);
+const DP_TICKS: u64 = micros(4000);
+/// How long an audio task keeps the RSP.
+const AUDIO_TICKS: u64 = micros(500);
+
+struct State {
+    time: VirtualTime,
+    /// Graphics tasks submitted.
+    tasks: u64,
+    /// The controllers for the current frame.
+    pads: Frame,
+    session: Session,
+}
+
+pub struct Lockstep {
+    state: OnceLock<Option<Mutex<State>>>,
+    /// An event is running: what the runtime sends is posted rather than sent.
+    in_event: AtomicBool,
+    /// Signalled when the game has stopped for good, after the runtime began to exit.
+    parked: Semaphore,
+}
+
+pub static LOCKSTEP: Lockstep = Lockstep {
+    state: OnceLock::new(),
+    in_event: AtomicBool::new(false),
+    parked: Semaphore::new(),
+};
+
+/// This machine's controllers.
+fn local_pads() -> Frame {
+    super::input_poll();
+    std::array::from_fn(|port| {
+        let port = port as i32;
+        if super::input_device_info(port).0 == Device::None {
+            return Pad::default();
+        }
+        let (buttons, x, y) = super::input_get(port).unwrap_or_default();
+        Pad {
+            connected: true,
+            buttons,
+            stick_x: (127.0 * x) as i8,
+            stick_y: (127.0 * y) as i8,
+        }
+    })
+}
+
+fn start() -> Option<Mutex<State>> {
+    let fail = |e: String| -> ! {
+        eprintln!("[lockstep] {e}");
+        // SAFETY: ends the process.
+        unsafe { _exit(1) }
+    };
+    let config = Config::from_env().unwrap_or_else(|e| fail(e));
+    if !config.enabled {
+        return None;
+    }
+    let speed = TIMERS.clock().speed_multiplier();
+    let session = Session::new(config, speed).unwrap_or_else(|e| fail(e.to_string()));
+    let mut time = VirtualTime::new();
+    time.schedule_at(TICKS_PER_VI, Event::Vi(0));
+    eprintln!("[lockstep] on: the game runs on a virtual clock");
+    Some(Mutex::new(State {
+        time,
+        tasks: 0,
+        pads: Frame::default(),
+        session,
+    }))
+}
+
+impl Lockstep {
+    fn state(&self) -> Option<&Mutex<State>> {
+        self.state.get_or_init(start).as_ref()
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.state().is_some()
+    }
+
+    /// The state, for callers that only exist in lockstep mode.
+    fn on(&self) -> &Mutex<State> {
+        self.state().expect("lockstep mode is on")
+    }
+
+    /// Whether messages the runtime sends now come from an event, not from the game's calls.
+    pub fn in_event(&self) -> bool {
+        self.in_event.load(Ordering::Relaxed)
+    }
+
+    /// Runs `f` on the clock, after a little time passes.
+    pub fn clock<R>(&self, f: impl FnOnce(&mut VirtualTime) -> R) -> Option<R> {
+        self.state().map(|state| {
+            let time = &mut lock(state).time;
+            time.spend(CALL_TICKS);
+            f(time)
+        })
+    }
+
+    /// This frame's controllers.
+    pub fn pads(&self) -> Option<Frame> {
+        self.state().map(|state| lock(state).pads)
+    }
+
+    /// `osSetTimer`; false when not in lockstep mode.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_timer(
+        &self,
+        mem: &GuestMemory,
+        t: Ptr,
+        countdown: u64,
+        interval: u64,
+        mq: Ptr,
+        msg: i32,
+    ) -> bool {
+        self.clock(|time| {
+            let delay = write_timer(mem, t, countdown, interval, mq, msg, time.now());
+            time.cancel_timer(t);
+            time.schedule(delay, Event::Timer(t));
+        })
+        .is_some()
+    }
+
+    /// `submit_rsp_task`; false when not in lockstep mode.
+    pub fn submit_task(&self, mem: &GuestMemory, task: Ptr) -> bool {
+        let Some(state) = self.state() else {
+            return false;
+        };
+        let copy = OsTask::read(mem, task);
+        if copy.task_type() == M_GFXTASK {
+            let mut state = lock(state);
+            state.tasks += 1;
+            let n = state.tasks;
+            state.time.schedule(SP_TICKS, Event::Sp);
+            state.time.schedule(DP_TICKS, Event::Dp(n));
+            drop(state);
+            TASKS.draw(copy);
+        } else {
+            // Its output is only seen once it's done, but its inputs are the game's to change
+            // after that, so it runs now.
+            TASKS.run_rsp_task(mem, task);
+            lock(state).time.schedule(AUDIO_TICKS, Event::Sp);
+        }
+        true
+    }
+
+    fn run(&self, mem: &GuestMemory, event: Event) {
+        self.in_event.store(true, Ordering::Relaxed);
+        match event {
+            Event::Vi(n) => self.vi(mem, n),
+            Event::Sp => EVENTS.sp_complete(mem),
+            Event::Dp(n) => {
+                // The game may reuse the task's memory from here on.
+                TASKS.wait_drawn(n);
+                EVENTS.dp_complete(mem);
+            }
+            Event::Timer(t) => {
+                let now = lock(self.on()).time.now();
+                if let Some(interval) = TIMERS.fire(mem, t, now) {
+                    lock(self.on()).time.schedule(interval, Event::Timer(t));
+                }
+            }
+        }
+        self.in_event.store(false, Ordering::Relaxed);
+    }
+
+    fn vi(&self, mem: &GuestMemory, n: u64) {
+        let mut state = lock(self.on());
+        state
+            .time
+            .schedule_at((n + 2) * TICKS_PER_VI, Event::Vi(n + 1));
+        match state.session.frame(n, mem, local_pads) {
+            Outcome::Play(pads) => state.pads = pads,
+            Outcome::Stop => {
+                eprintln!("[lockstep] stopped at frame {n}");
+                // SAFETY: ends the process. Not `exit`: the graphics and window threads are
+                // running, and would race its cleanup.
+                unsafe { _exit(0) }
+            }
+        }
+        drop(state);
+        EVENTS.game_vi(mem, n);
+    }
+
+    /// Once the runtime is exiting, RDRAM is about to go: stop the game here.
+    fn park_if_exiting(&self) {
+        if super::exited() {
+            lock(self.on()).session.finish();
+            self.parked.signal();
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
+        }
+    }
+
+    /// Waits for the game to stop, before RDRAM is freed.
+    pub fn wait_parked(&self) {
+        if self.is_on() && !self.parked.wait_timeout(Duration::from_secs(2)) {
+            eprintln!("[lockstep] the game didn't stop in time");
+        }
+    }
+}
+
+impl GameEvents for Lockstep {
+    fn run_due(&self, mem: &GuestMemory) {
+        self.park_if_exiting();
+        lock(self.on()).time.spend(CALL_TICKS);
+        loop {
+            let event = lock(self.on()).time.due();
+            match event {
+                Some(event) => self.run(mem, event),
+                None => return,
+            }
+        }
+    }
+
+    fn run_next(&self, mem: &GuestMemory) {
+        self.park_if_exiting();
+        let event = lock(self.on()).time.next();
+        self.run(mem, event.expect("the next VI is always scheduled"));
+    }
+
+    fn run_next_within(&self, mem: &GuestMemory, since: u64, millis: u32) -> bool {
+        self.park_if_exiting();
+        let deadline = since + micros(1000 * u64::from(millis));
+        let event = {
+            let time = &mut lock(self.on()).time;
+            let event = time.due_by(deadline);
+            if event.is_none() {
+                time.advance_to(deadline);
+            }
+            event
+        };
+        event.map(|event| self.run(mem, event)).is_some()
+    }
+
+    fn now(&self) -> u64 {
+        lock(self.on()).time.now()
+    }
+}

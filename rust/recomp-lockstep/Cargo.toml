@@ -1,0 +1,11 @@
+[package]
+name = "recomp-lockstep"
+description = "Deterministic time, input recording and state hashing for lockstep multiplayer"
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-or-later"
+repository.workspace = true
+rust-version = "1.88"
+
+[dependencies]
+recomp-abi = { path = "../recomp-abi" }

@@ -10,6 +10,7 @@ use recomp_abi::GuestMemory;
 use recomp_abi::export::memory_at;
 
 use super::events::EVENTS;
+use super::lockstep::LOCKSTEP;
 use crate::sched::Ptr;
 use crate::sched::events::ViRegs;
 use crate::sched::tasks::{OsTask, Renderer, Tasks, TasksHost};
@@ -149,7 +150,10 @@ pub static TASKS: Tasks<CxxTasksHost> = Tasks::new(CxxTasksHost);
 /// `ultramodern::submit_rsp_task`, from `osSpTaskStartGo`.
 #[unsafe(no_mangle)]
 pub extern "C" fn recomp_rs_submit_rsp_task(rdram: *mut u8, task: Ptr) {
-    TASKS.submit_rsp_task(memory_at(rdram), task);
+    let mem = memory_at(rdram);
+    if !LOCKSTEP.submit_task(mem, task) {
+        TASKS.submit_rsp_task(mem, task);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -192,6 +196,7 @@ pub unsafe extern "C" fn recomp_rs_start_task_threads(rdram: *mut u8, chosen_api
 /// it running).
 #[unsafe(no_mangle)]
 pub extern "C" fn recomp_rs_join_event_threads() {
+    LOCKSTEP.wait_parked();
     TASKS.join(|| super::events::recomp_rs_join_vi_thread());
     super::timer::TIMERS.stop();
 }

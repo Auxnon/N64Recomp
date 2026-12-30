@@ -1,6 +1,6 @@
 //! EEPROM saves (librecomp's `eep.cpp`), through librecomp's save buffer.
 
-use recomp_abi::{recomp_export, reg, GuestMemory, RecompContext};
+use recomp_abi::{GuestMemory, RecompContext, recomp_export, reg};
 
 use crate::cxx::{self, SaveType};
 use crate::saving;

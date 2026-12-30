@@ -205,7 +205,10 @@ impl Saves {
         let buffer = lock(&self.buffer);
         let address = i64::from(address) as u64;
         for i in 0..count {
-            mem.write_u8(address.wrapping_add(u64::from(i)), buffer[(offset + i) as usize]);
+            mem.write_u8(
+                address.wrapping_add(u64::from(i)),
+                buffer[(offset + i) as usize],
+            );
         }
     }
 
@@ -229,7 +232,9 @@ static SAVES: OnceLock<&'static Saves> = OnceLock::new();
 
 /// The game's save file, once [`init`] has run.
 pub fn saves() -> &'static Saves {
-    SAVES.get().expect("saving used before ultramodern::init_saving")
+    SAVES
+        .get()
+        .expect("saving used before ultramodern::init_saving")
 }
 
 /// The game's save file, if [`init`] has run.

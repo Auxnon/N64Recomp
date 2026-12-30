@@ -16,6 +16,7 @@ doctest = false
 
 [dependencies]
 recomp-abi = { path = "../recomp-abi" }
+recomp-lockstep = { path = "../recomp-lockstep" }
 recomp-render = { path = "../recomp-render", optional = true }
 
 [features]

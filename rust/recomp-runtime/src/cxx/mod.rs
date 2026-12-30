@@ -7,7 +7,7 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{CStr, CString, c_char};
 use std::path::PathBuf;
 
 use recomp_abi::GuestMemory;
@@ -16,6 +16,8 @@ use crate::saving;
 
 #[cfg(feature = "scheduler")]
 pub mod events;
+#[cfg(feature = "scheduler")]
+pub mod lockstep;
 #[cfg(feature = "scheduler")]
 pub mod sched;
 #[cfg(feature = "scheduler")]
@@ -181,7 +183,11 @@ pub fn input_device_info(controller: i32) -> (Device, Pak) {
     // SAFETY: the out-pointers are valid for the call.
     unsafe { recomp_input_device_info(controller, &mut device, &mut pak) };
     (
-        if device == 1 { Device::Controller } else { Device::None },
+        if device == 1 {
+            Device::Controller
+        } else {
+            Device::None
+        },
         if pak == 1 { Pak::RumblePak } else { Pak::None },
     )
 }
@@ -226,7 +232,9 @@ pub fn exited() -> bool {
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 unsafe fn text(text: *const c_char) -> String {
     // SAFETY: from the caller.
-    unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned()
+    unsafe { CStr::from_ptr(text) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// `ultramodern::init_saving`: the save file `<folder>/<game_id>.bin`, `size` bytes.
@@ -235,7 +243,11 @@ unsafe fn text(text: *const c_char) -> String {
 ///
 /// Both strings are valid and NUL-terminated.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn recomp_rs_init_saving(folder: *const c_char, game_id: *const c_char, size: usize) {
+pub unsafe extern "C" fn recomp_rs_init_saving(
+    folder: *const c_char,
+    game_id: *const c_char,
+    size: usize,
+) {
     // SAFETY: from the caller.
     let (folder, game_id) = unsafe { (text(folder), text(game_id)) };
     saving::init(

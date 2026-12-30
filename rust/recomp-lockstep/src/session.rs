@@ -1,0 +1,308 @@
+//! What happens at each frame boundary: the memory hash and dumps, then the frame's inputs.
+//!
+//! Frame `n`'s boundary is video interrupt `n`, before the game hears of it. The game threads
+//! are all waiting, or in the middle of a call into the runtime; either way at the same point
+//! of the same run every time.
+
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use recomp_abi::{GuestMemory, RDRAM_BASE};
+
+use crate::config::Config;
+use crate::hash;
+use crate::input::{Frame, Monkey, Recorder, read_recording};
+
+/// The most a frame may be late before the schedule starts again from now, rather than
+/// running the missed frames quickly to catch up.
+const MAX_LATE: Duration = Duration::from_millis(100);
+
+/// Holds the game to 60 frames a second (times a speed).
+struct Pace {
+    /// Frame `.1` is due at `.0`.
+    from: Option<(Instant, u64)>,
+    per_second: u64,
+}
+
+impl Pace {
+    fn wait(&mut self, n: u64) {
+        let now = Instant::now();
+        let &mut (start, first) = self.from.get_or_insert((now, n));
+        let due = start + Duration::from_nanos((n - first) * 1_000_000_000 / self.per_second);
+        if due > now {
+            std::thread::sleep(due - now);
+        } else if now - due > MAX_LATE {
+            self.from = Some((now, n));
+        }
+    }
+}
+
+struct HashLog {
+    file: BufWriter<File>,
+    every: u64,
+    /// With `Some`, each line lists the pages that changed since the last one.
+    pages: Option<Vec<u64>>,
+}
+
+impl HashLog {
+    fn write(&mut self, n: u64, mem: &GuestMemory) -> io::Result<()> {
+        if !n.is_multiple_of(self.every) {
+            return Ok(());
+        }
+        let pages = hash::pages(mem, hash::RDRAM_BYTES);
+        let all = hash::combine(pages.iter().copied());
+        write!(self.file, "{n} {all:016x}")?;
+        if let Some(last) = &mut self.pages {
+            for (i, page) in pages.iter().enumerate() {
+                if last.get(i) != Some(page) {
+                    write!(self.file, " {:x}:{page:016x}", i * hash::PAGE_BYTES)?;
+                }
+            }
+            *last = pages;
+        }
+        writeln!(self.file)?;
+        if n.is_multiple_of(60) {
+            self.file.flush()?;
+        }
+        Ok(())
+    }
+}
+
+/// What a frame boundary decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Carry on, with these controllers.
+    Play(Frame),
+    /// The run is over; every file is written.
+    Stop,
+}
+
+pub struct Session {
+    config: Config,
+    pace: Option<Pace>,
+    replay: Vec<Frame>,
+    recorder: Option<Recorder>,
+    monkey: Option<Monkey>,
+    hashes: Option<HashLog>,
+}
+
+impl Session {
+    /// `speed` multiplies the frame rate (`RECOMP_SPEED`).
+    pub fn new(config: Config, speed: u32) -> io::Result<Self> {
+        let at = |path: &Path, e: io::Error| {
+            io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+        };
+        let replay = match &config.replay {
+            None => Vec::new(),
+            Some(path) => File::open(path)
+                .and_then(read_recording)
+                .map_err(|e| at(path, e))?,
+        };
+        let recorder = match &config.record {
+            None => None,
+            Some(path) => Some(Recorder::create(path).map_err(|e| at(path, e))?),
+        };
+        let hashes = match &config.hash_log {
+            None => None,
+            Some(path) => Some(HashLog {
+                file: BufWriter::new(File::create(path).map_err(|e| at(path, e))?),
+                every: config.hash_every,
+                pages: config.hash_pages.then(Vec::new),
+            }),
+        };
+        Ok(Self {
+            pace: (!config.unthrottled).then_some(Pace {
+                from: None,
+                per_second: 60 * u64::from(speed.max(1)),
+            }),
+            monkey: config.monkey.map(|(seed, from)| Monkey::new(seed, from)),
+            replay,
+            recorder,
+            hashes,
+            config,
+        })
+    }
+
+    /// Frame `n`'s boundary. `local` reads this machine's controllers.
+    pub fn frame(&mut self, n: u64, mem: &GuestMemory, local: impl FnOnce() -> Frame) -> Outcome {
+        if let Some(log) = &mut self.hashes
+            && let Err(e) = log.write(n, mem)
+        {
+            eprintln!("[lockstep] the hash log failed: {e}");
+            self.hashes = None;
+        }
+        for (at, path) in &self.config.dumps {
+            if *at == n
+                && let Err(e) = dump(mem, path)
+            {
+                eprintln!("[lockstep] couldn't write {}: {e}", path.display());
+            }
+        }
+        if self.config.stop_frame.is_some_and(|stop| n >= stop) {
+            self.finish();
+            return Outcome::Stop;
+        }
+        if let Some(pace) = &mut self.pace {
+            pace.wait(n);
+        }
+
+        let replayed = usize::try_from(n).ok().and_then(|n| self.replay.get(n));
+        let frame = match replayed {
+            Some(frame) => *frame,
+            None => {
+                if !self.replay.is_empty() && n == self.replay.len() as u64 {
+                    eprintln!("[lockstep] the recording ended at frame {n}");
+                }
+                let mut frame = local();
+                if let Some(monkey) = &mut self.monkey {
+                    monkey.apply(n, &mut frame);
+                }
+                self.config.script.apply(n, &mut frame);
+                frame
+            }
+        };
+        if let Some(recorder) = &mut self.recorder
+            && let Err(e) = recorder.push(&frame)
+        {
+            eprintln!("[lockstep] recording failed: {e}");
+            self.recorder = None;
+        }
+        Outcome::Play(frame)
+    }
+
+    /// Writes out and closes the session's files.
+    pub fn finish(&mut self) {
+        self.recorder = None;
+        self.hashes = None;
+    }
+}
+
+/// Writes the game's RDRAM, in guest byte order.
+fn dump(mem: &GuestMemory, path: &Path) -> io::Result<()> {
+    let mut file = BufWriter::new(File::create(path)?);
+    for at in (0..hash::RDRAM_BYTES.min(mem.len_bytes()) as u64).step_by(4) {
+        file.write_all(&mem.read_u32(RDRAM_BASE + at).to_be_bytes())?;
+    }
+    file.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicU32;
+
+    use super::*;
+    use crate::input::{PORTS, Pad, Script};
+
+    fn scratch(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("recomp-session-{}-{name}", std::process::id()))
+    }
+
+    fn memory() -> GuestMemory<'static> {
+        GuestMemory::new(Vec::from_iter((0..hash::PAGE_BYTES).map(|_| AtomicU32::new(0))).leak())
+    }
+
+    /// Runs `frames` frames of a stand-in game that adds its first controller's buttons up.
+    fn run(config: Config, frames: u64, local: u16) -> u32 {
+        let mem = memory();
+        let mut session = Session::new(config, 1).unwrap();
+        for n in 0..frames {
+            let live = [Pad {
+                buttons: local,
+                ..Pad::IDLE
+            }; PORTS];
+            match session.frame(n, &mem, || live) {
+                Outcome::Stop => break,
+                Outcome::Play(frame) => {
+                    let sum = mem.read_u32(RDRAM_BASE).wrapping_mul(3);
+                    mem.write_u32(RDRAM_BASE, sum.wrapping_add(frame[0].buttons.into()));
+                }
+            }
+        }
+        mem.read_u32(RDRAM_BASE)
+    }
+
+    #[test]
+    fn a_replay_ends_up_where_the_recording_did_then_plays_on_live() {
+        let base = Config {
+            enabled: true,
+            hash_every: 1,
+            unthrottled: true,
+            ..Config::default()
+        };
+        let (inputs, first, second) = (scratch("in"), scratch("h1"), scratch("h2"));
+        let recorded = run(
+            Config {
+                record: Some(inputs.clone()),
+                script: Script::parse("3:A,9:B").unwrap(),
+                monkey: Some((1, 20)),
+                hash_log: Some(first.clone()),
+                stop_frame: Some(100),
+                ..base.clone()
+            },
+            1000,
+            0,
+        );
+        let replay = Config {
+            replay: Some(inputs.clone()),
+            hash_log: Some(second.clone()),
+            hash_pages: true,
+            ..base
+        };
+        // The live controllers are held differently, and don't count until the replay ends.
+        assert_eq!(run(replay.clone(), 100, 0x10), recorded);
+        assert_ne!(run(replay, 101, 0x10), recorded.wrapping_mul(3));
+        let read = |p| std::fs::read_to_string(p).unwrap();
+        let (first_log, second_log) = (read(&first), read(&second));
+        assert_eq!(first_log.lines().count(), 101);
+        for (a, b) in first_log.lines().zip(second_log.lines()) {
+            assert_eq!(a, b.split(' ').take(2).collect::<Vec<_>>().join(" "));
+        }
+        // Only the page that changed is listed after the first line.
+        assert_eq!(second_log.lines().next().unwrap().split(' ').count(), 2 + 4);
+        assert_eq!(second_log.lines().nth(5).unwrap().split(' ').count(), 2 + 1);
+        for p in [inputs, first, second] {
+            std::fs::remove_file(p).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_dump_is_in_guest_byte_order() {
+        let path = scratch("dump");
+        let mem = memory();
+        mem.write_u8(RDRAM_BASE + 5, 0xAB);
+        let config = Config {
+            unthrottled: true,
+            dumps: vec![(0, path.clone())],
+            ..Config::default()
+        };
+        let mut session = Session::new(config, 1).unwrap();
+        session.frame(0, &mem, Frame::default);
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((bytes.len(), bytes[5]), (mem.len_bytes(), 0xAB));
+        assert_eq!(bytes.iter().filter(|b| **b != 0).count(), 1);
+    }
+
+    #[test]
+    fn frames_keep_time_and_a_stall_is_not_made_up_for() {
+        let mut pace = Pace {
+            from: None,
+            per_second: 1000,
+        };
+        let start = Instant::now();
+        for n in 5..25 {
+            pace.wait(n);
+        }
+        assert!(start.elapsed() >= Duration::from_millis(19));
+        std::thread::sleep(MAX_LATE * 2);
+        pace.wait(25);
+        let resumed = Instant::now();
+        for n in 26..36 {
+            pace.wait(n);
+        }
+        assert!(resumed.elapsed() >= Duration::from_millis(9));
+    }
+}

@@ -6,7 +6,7 @@
 
 use std::sync::Mutex;
 
-use recomp_abi::{recomp_export, reg, RecompContext};
+use recomp_abi::{RecompContext, recomp_export, reg};
 
 use crate::cxx;
 use crate::saving::saves;

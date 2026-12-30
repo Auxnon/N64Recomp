@@ -44,12 +44,35 @@ pub struct Pad {
     pub err_no: u8,
 }
 
+/// The controller's input for this frame, in lockstep mode.
+#[cfg(feature = "scheduler")]
+fn lockstep_pad(controller: u8) -> Option<recomp_lockstep::input::Pad> {
+    cxx::lockstep::LOCKSTEP
+        .pads()
+        .map(|pads| pads[usize::from(controller)])
+}
+
+#[cfg(not(feature = "scheduler"))]
+fn lockstep_pad(_controller: u8) -> Option<recomp_lockstep::input::Pad> {
+    None
+}
+
+/// What is plugged into the port. In lockstep mode, controllers have no paks: what is in one
+/// player's isn't there for the others.
+fn device_info(controller: u8) -> (Device, Pak) {
+    match lockstep_pad(controller) {
+        Some(pad) if pad.connected => (Device::Controller, Pak::None),
+        Some(_) => (Device::None, Pak::None),
+        None => cxx::input_device_info(controller.into()),
+    }
+}
+
 /// `__osContGetInitData`: one `OSContStatus` (4 bytes: type, status, err_no) per channel, and
 /// the bit pattern of connected ports.
 fn get_init_data(mem: &recomp_abi::GuestMemory, data: i32) -> u8 {
     let mut pattern = 0;
     for controller in 0..max_controllers() {
-        let (device, pak) = cxx::input_device_info(controller.into());
+        let (device, pak) = device_info(controller);
         let status = at(data, 4 * i64::from(controller));
         if device == Device::None {
             // libultra doesn't write the type or status of an absent controller.
@@ -68,6 +91,19 @@ fn get_init_data(mem: &recomp_abi::GuestMemory, data: i32) -> u8 {
 fn read_pads() -> [Option<Pad>; MAX_CONTROLLERS as usize] {
     let mut pads = [None; MAX_CONTROLLERS as usize];
     for controller in 0..max_controllers() {
+        if let Some(pad) = lockstep_pad(controller) {
+            pads[usize::from(controller)] = Some(Pad {
+                button: pad.buttons,
+                stick_x: pad.stick_x,
+                stick_y: pad.stick_y,
+                err_no: if pad.connected {
+                    0
+                } else {
+                    CONT_NO_RESPONSE_ERROR
+                },
+            });
+            continue;
+        }
         pads[usize::from(controller)] = Some(match cxx::input_get(controller.into()) {
             Some((button, x, y)) => Pad {
                 button,
@@ -117,7 +153,9 @@ recomp_export! {
 
     /// `s32 osContStartReadData(OSMesgQueue*)`: polls the input and sends the SI message.
     fn osContStartReadData_recomp(mem: &GuestMemory, ctx: &mut RecompContext) {
-        cxx::input_poll();
+        if lockstep_pad(0).is_none() {
+            cxx::input_poll();
+        }
         cxx::send_si_message(mem);
         ctx.set_return_i32(0);
     }

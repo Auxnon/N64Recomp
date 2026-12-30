@@ -3,7 +3,7 @@
 //! Transfers complete at once: the data is copied, then the completion message is sent. ROM
 //! reads come from the ROM librecomp loaded; SRAM goes through librecomp's save buffer.
 
-use recomp_abi::{recomp_export, reg, Gpr, GuestMemory, RecompContext};
+use recomp_abi::{Gpr, GuestMemory, RecompContext, recomp_export, reg};
 
 use crate::cxx;
 use crate::saving::saves;

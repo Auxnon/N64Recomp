@@ -376,6 +376,30 @@ index 9dd263b..c719b08 100644
  }
  
 +#endif
+diff --git a/librecomp/src/ultra_translation.cpp b/librecomp/src/ultra_translation.cpp
+index e0d367e..a53cc5e 100644
+--- a/librecomp/src/ultra_translation.cpp
++++ b/librecomp/src/ultra_translation.cpp
+@@ -28,9 +28,19 @@ extern "C" void osDestroyThread_recomp(uint8_t * rdram, recomp_context * ctx) {
+     osDestroyThread(rdram, (int32_t)ctx->r4);
+ }
+ 
++#ifdef RECOMP_RUST_RUNTIME
++// Implemented in Rust (n64recomp/rust/recomp-runtime/src/cxx/sched.rs): still nothing, except in
++// lockstep mode.
++extern "C" void recomp_rs_yield_thread(uint8_t* rdram);
++#endif
++
+ extern "C" void osYieldThread_recomp(uint8_t * rdram, recomp_context * ctx) {
++#ifdef RECOMP_RUST_RUNTIME
++    recomp_rs_yield_thread(rdram);
++#else
+     assert(false);
+     // osYieldThread(rdram);
++#endif
+ }
+ 
+ extern "C" void osSetThreadPri_recomp(uint8_t* rdram, recomp_context* ctx) {
 diff --git a/ultramodern/src/events.cpp b/ultramodern/src/events.cpp
 index 46f63f1..9feb155 100644
 --- a/ultramodern/src/events.cpp

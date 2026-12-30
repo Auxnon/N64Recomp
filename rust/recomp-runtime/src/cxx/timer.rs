@@ -5,6 +5,7 @@
 use recomp_abi::GuestMemory;
 use recomp_abi::export::memory_at;
 
+use super::lockstep::LOCKSTEP;
 use super::sched::SCHEDULER;
 use crate::sched::timer::{TimerHost, Timers};
 use crate::sched::{OS_MESG_NOBLOCK, Ptr};
@@ -14,7 +15,11 @@ pub struct CxxTimerHost;
 
 impl TimerHost for CxxTimerHost {
     fn send_mesg(&self, mem: &GuestMemory, mq: Ptr, msg: i32) {
-        SCHEDULER.send_mesg(mem, mq, msg, OS_MESG_NOBLOCK);
+        if LOCKSTEP.in_event() {
+            SCHEDULER.post(mq, msg);
+        } else {
+            SCHEDULER.send_mesg(mem, mq, msg, OS_MESG_NOBLOCK);
+        }
     }
 }
 
@@ -23,7 +28,10 @@ pub static TIMERS: Timers<CxxTimerHost> = Timers::new(CxxTimerHost);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn osGetCount() -> u32 {
-    TIMERS.clock().get_count()
+    match LOCKSTEP.clock(|time| time.now()) {
+        Some(now) => now as u32,
+        None => TIMERS.clock().get_count(),
+    }
 }
 
 /// Does nothing: the C++ only asserts (compiled out in release builds).
@@ -32,12 +40,16 @@ pub extern "C" fn osSetCount(_count: u32) {}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn osGetTime() -> u64 {
-    TIMERS.clock().get_time()
+    LOCKSTEP
+        .clock(|time| time.time())
+        .unwrap_or_else(|| TIMERS.clock().get_time())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn osSetTime(time: u64) {
-    TIMERS.clock().set_time(time);
+    if LOCKSTEP.clock(|clock| clock.set_time(time)).is_none() {
+        TIMERS.clock().set_time(time);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -49,11 +61,18 @@ pub extern "C" fn osSetTimer(
     mq: i32,
     msg: i32,
 ) -> i32 {
-    TIMERS.set_timer(memory_at(rdram), t, countdown, interval, mq, msg)
+    let mem = memory_at(rdram);
+    if LOCKSTEP.set_timer(mem, t, countdown, interval, mq, msg) {
+        return 0;
+    }
+    TIMERS.set_timer(mem, t, countdown, interval, mq, msg)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn osStopTimer(_rdram: *mut u8, t: i32) -> i32 {
+    if LOCKSTEP.clock(|time| time.cancel_timer(t)).is_some() {
+        return 0;
+    }
     TIMERS.stop_timer(t)
 }
 

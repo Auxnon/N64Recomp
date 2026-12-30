@@ -196,6 +196,8 @@ struct State {
     dp: EventMesg,
     ai: EventMesg,
     si: EventMesg,
+    /// VIs until the next VI message.
+    remaining_retraces: i32,
 }
 
 /// The only field ever shown: the C++'s `field` is never changed from 0.
@@ -273,6 +275,10 @@ pub trait EventsHost: Sync {
     /// Whether the game has been started (before that, the VI shows a dummy framebuffer and
     /// sends no messages).
     fn game_started(&self) -> bool;
+    /// Whether the game has just been started in lockstep mode, which ends the VI thread.
+    fn game_takes_over(&self) -> bool {
+        false
+    }
     /// Hands the VI registers to the graphics thread for a screen update.
     fn screen_update(&self, regs: &ViRegs);
     /// The game's per-VI callback (`events::callbacks_t::vi_callback`), if any.
@@ -316,6 +322,7 @@ impl<H: EventsHost> Events<H> {
                 dp: EventMesg { mq: 0, msg: 0 },
                 ai: EventMesg { mq: 0, msg: 0 },
                 si: EventMesg { mq: 0, msg: 0 },
+                remaining_retraces: 1,
             }),
             total_vis,
         }
@@ -448,7 +455,6 @@ impl<H: EventsHost> Events<H> {
 
     /// The VI thread (`vi_thread_func`), until the game exits.
     pub fn run_vi_thread(&self, mem: &GuestMemory) {
-        let mut remaining_retraces: i32 = 1;
         let mut odd = false;
         while !self.host.exited() {
             // The next VI, from the count since the start rather than by adding 1/60 s, which
@@ -478,23 +484,42 @@ impl<H: EventsHost> Events<H> {
             // frame whose scanout just finished.
             self.host.screen_update(&state.regs);
             state.update_vi(mem);
-
             if started {
-                remaining_retraces = remaining_retraces.wrapping_sub(1);
-                let cur = state.states[state.cur];
-                if remaining_retraces == 0 {
-                    if cur.mq != 0 {
-                        self.host.send_mesg(mem, cur.mq, cur.msg);
-                    }
-                    remaining_retraces = cur.retrace_count;
-                }
-                if state.ai.mq != 0 {
-                    self.host.send_mesg(mem, state.ai.mq, state.ai.msg);
-                }
+                self.send_vi_messages(mem, &mut state);
             }
             drop(state);
 
             self.host.vi_callback();
+            // In lockstep mode the game's own threads run the VIs from here on.
+            if self.host.game_takes_over() {
+                self.total_vis.store(0, Ordering::Relaxed);
+                return;
+            }
+        }
+    }
+
+    /// One VI of a started game, on a virtual clock (lockstep mode): the `n`th.
+    pub fn game_vi(&self, mem: &GuestMemory, n: u64) {
+        self.total_vis.store(n + 1, Ordering::Relaxed);
+        let mut state = lock(&self.state);
+        self.host.screen_update(&state.regs);
+        state.update_vi(mem);
+        self.send_vi_messages(mem, &mut state);
+        drop(state);
+        self.host.vi_callback();
+    }
+
+    fn send_vi_messages(&self, mem: &GuestMemory, state: &mut State) {
+        state.remaining_retraces = state.remaining_retraces.wrapping_sub(1);
+        let cur = state.states[state.cur];
+        if state.remaining_retraces == 0 {
+            if cur.mq != 0 {
+                self.host.send_mesg(mem, cur.mq, cur.msg);
+            }
+            state.remaining_retraces = cur.retrace_count;
+        }
+        if state.ai.mq != 0 {
+            self.host.send_mesg(mem, state.ai.mq, state.ai.msg);
         }
     }
 }

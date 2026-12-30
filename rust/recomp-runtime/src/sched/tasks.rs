@@ -50,6 +50,8 @@ impl OsTask {
 #[derive(Clone, Copy, Debug)]
 enum Action {
     SpTask(OsTask),
+    /// Lockstep mode's graphics task: only drawn, with no messages, then counted in `drawn`.
+    Draw(OsTask),
     ScreenUpdate(ViRegs),
     UpdateConfig,
 }
@@ -166,7 +168,16 @@ pub struct Tasks<H> {
     setup_result: AtomicI32,
     chosen_api: AtomicI32,
     threads: std::sync::Mutex<Option<(JoinHandle<()>, JoinHandle<()>)>>,
+    /// Lockstep mode: how many [`Action::Draw`] tasks are done, and how many screen updates
+    /// are waiting.
+    drawn: std::sync::Mutex<u64>,
+    drawn_changed: std::sync::Condvar,
+    screens_waiting: AtomicU32,
 }
+
+/// Screen updates allowed to wait in lockstep mode, where a game that isn't held to 60 frames
+/// a second would queue them faster than they are shown.
+const MAX_SCREENS_WAITING: u32 = 2;
 
 impl<H: TasksHost + 'static> Tasks<H> {
     pub const fn new(host: H) -> Self {
@@ -180,6 +191,9 @@ impl<H: TasksHost + 'static> Tasks<H> {
             setup_result: AtomicI32::new(0),
             chosen_api: AtomicI32::new(0),
             threads: std::sync::Mutex::new(None),
+            drawn: std::sync::Mutex::new(0),
+            drawn_changed: std::sync::Condvar::new(),
+            screens_waiting: AtomicU32::new(0),
         }
     }
 
@@ -200,7 +214,40 @@ impl<H: TasksHost + 'static> Tasks<H> {
 
     /// Queues a screen update with the VI registers (from the VI thread).
     pub fn screen_update(&self, regs: &ViRegs) {
+        self.screens_waiting.fetch_add(1, Ordering::SeqCst);
         self.actions.push(Action::ScreenUpdate(*regs));
+    }
+
+    /// As [`Tasks::screen_update`], unless enough are waiting already.
+    pub fn screen_update_or_skip(&self, regs: &ViRegs) {
+        if self.screens_waiting.load(Ordering::SeqCst) < MAX_SCREENS_WAITING {
+            self.screen_update(regs);
+        }
+    }
+
+    /// Lockstep mode: hands a graphics task over to be drawn, with no messages sent.
+    pub fn draw(&self, task: OsTask) {
+        self.actions.push(Action::Draw(task));
+    }
+
+    /// Waits until `count` [`Tasks::draw`] tasks are done, or the game exits.
+    pub fn wait_drawn(&self, count: u64) {
+        let mut drawn = lock(&self.drawn);
+        while *drawn < count && !self.host.exited() {
+            drawn = self
+                .drawn_changed
+                .wait_timeout(drawn, Duration::from_millis(100))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// Lockstep mode: runs an RSP task (audio, say) here and now.
+    pub fn run_rsp_task(&self, mem: &GuestMemory, task: Ptr) {
+        if !self.host.run_rsp_task(mem, task) {
+            self.host
+                .rsp_task_failed(OsTask::read(mem, task).task_type());
+        }
     }
 
     /// `trigger_config_action`: the renderer picks up the graphics config.
@@ -315,7 +362,14 @@ impl<H: TasksHost + 'static> Tasks<H> {
                     renderer.send_dl(&task);
                     self.host.dp_complete(mem);
                 }
+                Action::Draw(task) => {
+                    self.host.measure_input_latency();
+                    renderer.send_dl(&task);
+                    *lock(&self.drawn) += 1;
+                    self.drawn_changed.notify_all();
+                }
                 Action::ScreenUpdate(regs) => {
+                    self.screens_waiting.fetch_sub(1, Ordering::SeqCst);
                     for (slot, word) in self.screen_regs.iter().zip(regs_to_words(&regs)) {
                         slot.store(word, Ordering::Relaxed);
                     }

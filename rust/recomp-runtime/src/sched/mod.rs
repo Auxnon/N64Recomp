@@ -11,8 +11,8 @@
 //!
 //! The behavior is the C++'s, bugs included; see [`Scheduler::thread_queue_remove`].
 
-mod mesg;
 pub mod events;
+mod mesg;
 pub mod tasks;
 pub mod threads;
 pub mod timer;
@@ -74,6 +74,25 @@ pub trait Host: Sized {
     fn run_next_thread_and_wait(&self, sched: &Scheduler<Self>, mem: &GuestMemory);
     /// Resumes `t` and pauses this thread until it's resumed.
     fn resume_thread_and_wait(&self, sched: &Scheduler<Self>, mem: &GuestMemory, t: Ptr);
+
+    /// The events this host runs on the game threads in lockstep mode, if that is on
+    /// (`crate::cxx::lockstep`). Then no host thread sends messages: the events post them.
+    fn events(&self) -> Option<&dyn GameEvents> {
+        None
+    }
+}
+
+/// Events on a virtual clock, run by whichever game thread is running.
+pub trait GameEvents {
+    /// Runs every event due by now, after a little time passes for the call that asked.
+    fn run_due(&self, mem: &GuestMemory);
+    /// Moves the clock to the next event and runs it.
+    fn run_next(&self, mem: &GuestMemory);
+    /// As [`Self::run_next`] if the event is due within `millis` ms of `since`; otherwise moves
+    /// the clock there and returns false.
+    fn run_next_within(&self, mem: &GuestMemory, since: u64, millis: u32) -> bool;
+    /// The virtual clock.
+    fn now(&self) -> u64;
 }
 
 /// Where a thread queue keeps a link: the running queue's head, or a guest word (a queue's
@@ -226,6 +245,15 @@ impl<H: Host> Scheduler<H> {
     pub fn yield_self(&self, mem: &GuestMemory) {
         self.wait_for_external_message(mem);
         self.check_running_queue(mem);
+    }
+
+    /// `osYieldThread`: does nothing (as librecomp's), except in lockstep mode, where a loop
+    /// that yields until something happens would otherwise stop the clock it waits on.
+    pub fn yield_thread(&self, mem: &GuestMemory) {
+        if self.host.events().is_some() {
+            self.dequeue_external_messages(mem);
+            self.check_running_queue(mem);
+        }
     }
 
     /// `yield_self_1ms`: as [`Self::yield_self`], waiting at most 1 ms.

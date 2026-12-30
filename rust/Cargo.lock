@@ -832,6 +832,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "recomp-lockstep"
+version = "0.1.0"
+dependencies = [
+ "recomp-abi",
+]
+
+[[package]]
 name = "recomp-render"
 version = "0.1.0"
 dependencies = [
@@ -850,6 +857,7 @@ name = "recomp-runtime"
 version = "0.1.0"
 dependencies = [
  "recomp-abi",
+ "recomp-lockstep",
  "recomp-render",
 ]
 

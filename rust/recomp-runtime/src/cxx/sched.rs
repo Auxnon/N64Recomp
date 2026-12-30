@@ -11,8 +11,9 @@ use std::ffi::c_char;
 use recomp_abi::export::memory_at;
 use recomp_abi::{GameFn, GuestMemory, RecompContext, RecompFunc};
 
+use super::lockstep::LOCKSTEP;
 use crate::sched::threads::{Platform, Threads, run_entrypoint};
-use crate::sched::{Host, Ptr, Scheduler, create_mesg_queue};
+use crate::sched::{GameEvents, Host, Ptr, Scheduler, create_mesg_queue};
 
 unsafe extern "C-unwind" {
     fn recomp_run_thread_function(rdram: *mut u8, entry: i32, sp: i32, arg: i32);
@@ -44,6 +45,10 @@ impl Platform for CxxPlatform {
 
     fn exited(&self) -> bool {
         super::exited()
+    }
+
+    fn events(&self) -> Option<&dyn GameEvents> {
+        LOCKSTEP.is_on().then_some(&LOCKSTEP)
     }
 }
 
@@ -83,6 +88,12 @@ pub extern "C-unwind" fn yield_self(rdram: *mut u8) {
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn yield_self_1ms(rdram: *mut u8) {
     SCHEDULER.yield_self_1ms(memory_at(rdram));
+}
+
+/// `osYieldThread`, from librecomp's `ultra_translation.cpp`.
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn recomp_rs_yield_thread(rdram: *mut u8) {
+    SCHEDULER.yield_thread(memory_at(rdram));
 }
 
 #[unsafe(no_mangle)]

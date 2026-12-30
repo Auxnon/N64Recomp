@@ -60,6 +60,13 @@ pub struct Semaphore {
 }
 
 impl Semaphore {
+    pub const fn new() -> Self {
+        Self {
+            count: Mutex::new(0),
+            available: Condvar::new(),
+        }
+    }
+
     pub fn signal(&self) {
         *lock(&self.count) += 1;
         self.available.notify_one();

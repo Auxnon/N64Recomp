@@ -22,7 +22,10 @@ use std::time::Duration;
 
 use recomp_abi::GuestMemory;
 
-use super::{Host, Ptr, RUNNING_QUEUE, Scheduler, ThreadState, field, priority, set_state, thread};
+use super::{
+    GameEvents, Host, Ptr, RUNNING_QUEUE, Scheduler, ThreadState, field, priority, set_state,
+    thread,
+};
 use crate::sync::{Semaphore, lock};
 
 /// Each game thread's stack. Recompiled code can nest deeply with large frames; the C++'s
@@ -61,6 +64,10 @@ pub trait Platform: Send + Sync + 'static {
     fn game_thread_name(&self, mem: &GuestMemory, t: Ptr) -> String;
     /// Whether the game is exiting (librecomp's `exited`).
     fn exited(&self) -> bool;
+    /// See [`Host::events`].
+    fn events(&self) -> Option<&dyn GameEvents> {
+        None
+    }
 }
 
 /// A game thread's host side (`UltraThreadContext`).
@@ -168,6 +175,10 @@ impl<P: Platform> Host for Threads<P> {
 
     fn is_game_thread(&self) -> bool {
         IS_GAME_THREAD.get()
+    }
+
+    fn events(&self) -> Option<&dyn GameEvents> {
+        self.platform.events()
     }
 
     fn run_next_thread_and_wait(&self, sched: &Scheduler<Self>, mem: &GuestMemory) {
@@ -304,6 +315,11 @@ impl<P: Platform> Scheduler<Threads<P>> {
             // From the main thread: start it right away; both keep running.
             set_state(mem, t, ThreadState::Queued);
             self.host.resume_thread(mem, t);
+            // On an N64 this call never returns: the boot code isn't a thread, so nothing
+            // comes back to it. In lockstep mode it must not run on beside the new thread.
+            if self.host.events().is_some() {
+                terminate_this_thread();
+            }
         }
     }
 

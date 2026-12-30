@@ -63,8 +63,21 @@ pub fn create_mesg_queue(mem: &GuestMemory, mq: Ptr, msg: Ptr, count: i32) {
 }
 
 impl<H: Host> Scheduler<H> {
+    /// Queues a message as a host thread does, from an event running on a game thread
+    /// (lockstep mode).
+    pub fn post(&self, mq: Ptr, msg: i32) {
+        self.external.push(Queued {
+            mq,
+            msg,
+            jam: false,
+        });
+    }
+
     /// Delivers every message host threads have sent so far.
-    fn dequeue_external_messages(&self, mem: &GuestMemory) {
+    pub(super) fn dequeue_external_messages(&self, mem: &GuestMemory) {
+        if let Some(events) = self.host.events() {
+            events.run_due(mem);
+        }
         while let Some(m) = self.external.try_pop() {
             self.do_send(mem, m.mq, m.msg, m.jam, false);
         }
@@ -73,16 +86,37 @@ impl<H: Host> Scheduler<H> {
     /// `ultramodern::wait_for_external_message`: waits for one message from a host thread and
     /// delivers it.
     pub fn wait_for_external_message(&self, mem: &GuestMemory) {
-        let m = self.external.pop();
+        let m = match self.host.events() {
+            None => self.external.pop(),
+            Some(events) => loop {
+                if let Some(m) = self.external.try_pop() {
+                    break m;
+                }
+                events.run_next(mem);
+            },
+        };
         self.do_send(mem, m.mq, m.msg, m.jam, false);
     }
 
     /// `ultramodern::wait_for_external_message_timed`: as above, waiting at most `millis` ms.
     pub fn wait_for_external_message_timed(&self, mem: &GuestMemory, millis: u32) {
-        if let Some(m) = self
-            .external
-            .pop_timeout(Duration::from_millis(millis.into()))
-        {
+        let m = match self.host.events() {
+            None => self
+                .external
+                .pop_timeout(Duration::from_millis(millis.into())),
+            Some(events) => {
+                let since = events.now();
+                loop {
+                    if let Some(m) = self.external.try_pop() {
+                        break Some(m);
+                    }
+                    if !events.run_next_within(mem, since, millis) {
+                        break None;
+                    }
+                }
+            }
+        };
+        if let Some(m) = m {
             self.do_send(mem, m.mq, m.msg, m.jam, false);
         }
     }

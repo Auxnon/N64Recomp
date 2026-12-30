@@ -12,6 +12,7 @@ use std::time::Duration;
 use recomp_abi::GuestMemory;
 use recomp_abi::export::{guest_memory, memory_at};
 
+use super::lockstep::LOCKSTEP;
 use super::sched::SCHEDULER;
 use super::timer::TIMERS;
 use crate::sched::events::{Events, EventsHost, ViRegs};
@@ -56,8 +57,17 @@ impl EventsHost for CxxEventsHost {
         unsafe { recomp_is_game_started() }
     }
 
+    fn game_takes_over(&self) -> bool {
+        LOCKSTEP.is_on() && self.game_started()
+    }
+
     fn screen_update(&self, regs: &ViRegs) {
-        super::tasks::TASKS.screen_update(regs);
+        // A dump of listed frames needs every frame shown, so that their numbers are the VIs'.
+        if LOCKSTEP.is_on() && std::env::var_os("RECOMP_RENDER_DUMP").is_none() {
+            super::tasks::TASKS.screen_update_or_skip(regs);
+        } else {
+            super::tasks::TASKS.screen_update(regs);
+        }
     }
 
     fn vi_callback(&self) {
@@ -66,6 +76,10 @@ impl EventsHost for CxxEventsHost {
     }
 
     fn send_mesg(&self, mem: &GuestMemory, mq: Ptr, msg: i32) -> i32 {
+        if LOCKSTEP.in_event() {
+            SCHEDULER.post(mq, msg);
+            return 0;
+        }
         SCHEDULER.send_mesg(mem, mq, msg, OS_MESG_NOBLOCK)
     }
 }

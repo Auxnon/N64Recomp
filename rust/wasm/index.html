@@ -12,24 +12,40 @@
     .playing canvas { display: block; }
     .playing main { display: none; }
     #message { white-space: pre-wrap; }
+    label { display: block; }
+    #code { width: 6em; text-transform: uppercase; }
+    #news { display: none; position: fixed; top: 0; left: 0; margin: 0.5rem; padding: 0.3rem 0.8rem;
+        background: #000b; border-radius: 0.3rem; z-index: 1; }
+    .playing #news.shown { display: block; }
 </style>
 <main>
     <h1></h1>
-    <p>Choose your copy of the game (<code>.z64</code>). It stays on this computer.</p>
-    <p><input type="file" id="rom" accept=".z64" disabled></p>
+    <form>
+        <p>Choose your copy of the game (<code>.z64</code>). It stays on this computer.</p>
+        <p><input type="file" id="rom" accept=".z64" required disabled></p>
+        <p>
+            <label><input type="radio" name="with" value="alone" checked> Play on this computer</label>
+            <label><input type="radio" name="with" value="host"> Host a game that others can join</label>
+            <label><input type="radio" name="with" value="join"> Join the game with the code
+                <input id="code" autocomplete="off" spellcheck="false" maxlength="5"></label>
+        </p>
+        <p><button id="start" disabled>Start</button></p>
+    </form>
     <p>To use a gamepad, press a button on it. <span id="keys"></span></p>
     <p id="message" role="status"></p>
 </main>
 <canvas></canvas>
+<p id="news"><span id="line"></span> <button id="copy" type="button" hidden>Copy the link</button></p>
 <script type="module">
-    import { missing, start } from './page.mjs';
+    import { connect, missing, start } from './page.mjs';
 
     const canvas = document.querySelector('canvas');
     const say = (text) => {
         document.body.classList.remove('playing');
         document.querySelector('#message').textContent = text;
     };
-    const input = document.querySelector('#rom');
+    const [form, input, code, startButton] = ['form', '#rom', '#code', '#start']
+        .map((what) => document.querySelector(what));
 
     // As large as fits, in the shape of a television.
     const fit = () => {
@@ -50,9 +66,49 @@
     document.querySelector('#keys').textContent = keys;
     const program = WebAssembly.compileStreaming(fetch('game.wasm'));
 
+    // A line over the picture: how to join until someone has, and what happens to the players.
+    const news = document.querySelector('#news');
+    let invitation = null;
+    let hide;
+    const tell = (line, seconds) => {
+        clearTimeout(hide);
+        document.querySelector('#line').textContent = line;
+        document.querySelector('#copy').hidden = line !== invitation;
+        news.classList.add('shown');
+        if (seconds) hide = setTimeout(() => news.classList.remove('shown'), seconds * 1000);
+    };
+    const playersNews = (line) => {
+        // The rest is for whoever reads the console.
+        line = line.replace(/ at frame \d+$/, '').replace(/^./, (first) => first.toUpperCase());
+        if (/^(player \d|connected|going on|the host is gone)/i.test(line) && !/ ms/.test(line)) {
+            tell(line, 6);
+        } else if (/^waiting/i.test(line)) {
+            tell(line);
+        }
+    };
+    const invite = (code) => {
+        const link = new URL(`?join=${code}`, document.baseURI).href;
+        invitation = `Others can join with the code ${code}.`;
+        document.querySelector('#copy').onclick = async ({ target }) => {
+            await navigator.clipboard.writeText(link);
+            // So that keys go to the game.
+            target.blur();
+            tell('Copied.', 2);
+        };
+        tell(invitation);
+        // It can be read again by moving the mouse.
+        addEventListener('mousemove', () => {
+            if (!news.classList.contains('shown')) tell(invitation, 4);
+        });
+    };
+
     const play = async (rom) => {
-        input.disabled = true;
         say('Starting…');
+        const choice = form.elements.with.value;
+        const net = choice === 'alone' ? undefined
+            : await connect(choice === 'host' ? { host: true } : { join: code.value }, {
+                lost: () => tell('The connection to the server is lost.', 10),
+            });
         const [width, height] = fit();
         Object.assign(canvas, { width, height });
         const pictures = globalThis.test?.pictures;
@@ -60,12 +116,14 @@
         globalThis.game = await start({
             program: await program,
             canvas,
+            net,
             files: { '/game.z64': rom },
             args: ['/game.z64'],
             env: { HOME: '/', XDG_DATA_HOME: '/data', RECOMP_LOCKSTEP: '1', ...settings },
             print(line) {
                 console.log(line);
                 printed.push(line);
+                if (line.startsWith('[net] ')) playersNews(line.slice(6));
             },
             message: say,
             exited(status) {
@@ -81,6 +139,7 @@
         });
         say('');
         document.body.classList.add('playing');
+        if (choice === 'host') invite(net.code);
         addEventListener('resize', () => globalThis.game.resize(...fit()));
     };
 
@@ -88,12 +147,19 @@
     if (problem) {
         say(problem);
     } else {
-        input.disabled = false;
-        input.onchange = async () => {
+        input.disabled = startButton.disabled = false;
+        const { join } = Object.fromEntries(query);
+        if (join) code.value = join;
+        if (join) form.elements.with.value = 'join';
+        code.oninput = () => form.elements.with.value = 'join';
+        form.onsubmit = async (e) => {
+            e.preventDefault();
+            startButton.disabled = true;
             try {
                 await play(new Uint8Array(await input.files[0].arrayBuffer()));
             } catch (e) {
                 say(`The game couldn't be started: ${e.message}`);
+                startButton.disabled = false;
             }
         };
     }

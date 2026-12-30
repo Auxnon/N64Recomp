@@ -617,8 +617,18 @@ So that a friend can join a game of Gauntlet without building anything.
   is pressed into shared memory, and `recomp-shell`'s `web.rs` reads it there, so a game maps
   buttons as it does on the desktop. Only gamepads whose layout the browser knows ("standard")
   are used. Tried in Chrome on Linux with a virtual Xbox 360 pad.
-- Still to do: sound, keeping saves, the network (WebRTC, as browsers have no
-  UDP), and the check on return addresses that
+- **Step 4 (2026-12-30): playing together, through a local server.** `serve.mjs` also passes
+  datagrams between pages (`relay.mjs`, over WebSocket): a host gets a code, and others join with
+  it or a link. The protocol is the desktop's, on another `Socket` (`net/link.rs`); a worker
+  (`net.mjs`) and a ring in shared memory (`net-ring.mjs`) stand in for UDP. The relay also tells
+  who left, so closing a tab stops nobody.
+  - **Result:** two pages had the same memory in all of 8,000 frames but the 99 after one was
+    given wrong inputs on purpose, after which it got back in step by itself. Joining, leaving and
+    a hidden tab were tried in Chrome, all on one machine.
+  - From other machines a browser wants HTTPS (for shared memory and WebGPU), which `serve.mjs`
+    doesn't do. WebSocket is TCP, so a lost packet delays those behind it; WebRTC wouldn't.
+  - A browser and a desktop game can't play together yet: nothing joins the relay to UDP.
+- Still to do: sound, keeping saves, WebRTC, and the check on return addresses that
   `cxx/state.rs` makes before it takes over another machine's game, which has no counterpart in
   WebAssembly.
 

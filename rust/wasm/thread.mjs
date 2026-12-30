@@ -1,12 +1,13 @@
 // One thread of a game in a browser: a worker that page.mjs starts for it.
 
 import { Files } from './files.mjs';
+import { NOTHING, Ring } from './net-ring.mjs';
 import { DRAW, SHOW, TAKEN, SENT } from './renderer-messages.mjs';
 import { wasi } from './wasi.mjs';
 
 onmessage = ({ data }) => {
     const { module, memory, threads, fileMemory, args, env, start, thread } = data;
-    const { renderer, sync, input } = data;
+    const { renderer, sync, input, net, netMemory } = data;
 
     // Lines are printed whole.
     const partial = ['', '', ''];
@@ -29,6 +30,8 @@ onmessage = ({ data }) => {
         });
         for (let taken; (taken = Atomics.load(sync, TAKEN)) < n;) Atomics.wait(sync, TAKEN, taken);
     };
+
+    const ring = netMemory && new Ring(netMemory);
 
     const imports = {
         ...wasi(memory, {
@@ -56,6 +59,16 @@ onmessage = ({ data }) => {
             show: (vi, game, bytes) => tell(SHOW, vi, 14, false, game, bytes),
             input(at, count) {
                 new Int32Array(memory.buffer, at, count).set(input.subarray(0, count));
+            },
+            net_send(to, at, count) {
+                const bytes = new Uint8Array(memory.buffer, at, count).slice();
+                net?.postMessage({ to, bytes }, [bytes.buffer]);
+            },
+            net_receive(at, room, from, ms) {
+                if (!ring) return NOTHING;
+                const got = ring.take(new Uint8Array(memory.buffer, at, room), ms);
+                new Uint32Array(memory.buffer, from, 1)[0] = got.from;
+                return got.length;
             },
             message(at, bytes) {
                 const text = new Uint8Array(memory.buffer, at, bytes).slice();

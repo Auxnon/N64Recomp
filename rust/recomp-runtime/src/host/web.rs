@@ -3,9 +3,12 @@
 
 #![allow(unsafe_code)]
 
+use std::io;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use recomp_lockstep::hash::RDRAM_BYTES;
+use recomp_lockstep::net::link::{self, Received, Role, Socket};
 use recomp_shell::web;
 
 use super::{Game, game};
@@ -25,16 +28,61 @@ mod js {
         pub fn show(vi: *const u32, memory: *const u8, bytes: usize);
         /// Writes down what is pressed, as `recomp_shell::web` reads it.
         pub fn input(words: *mut i32, count: usize);
+        /// Sends a datagram to the player with this number, the host's being 0.
+        pub fn net_send(to: u32, bytes: *const u8, count: usize);
+        /// Waits up to `ms` for a datagram, and writes it (up to `room` bytes) and who it is
+        /// from. Returns its length, [`NOTHING`], or [`GONE`] if that player has left.
+        pub fn net_receive(bytes: *mut u8, room: usize, from: *mut u32, ms: u32) -> i32;
         /// Shows the player a message, in UTF-8.
         pub fn message(text: *const u8, bytes: usize);
     }
 }
 
+const NOTHING: i32 = -1;
+const GONE: i32 = -2;
+
 pub fn open(_game: &Game) -> Result<(), String> {
     if !LOCKSTEP.is_on() {
         return Err("in a browser this only runs with RECOMP_LOCKSTEP=1".to_owned());
     }
+    link::use_sockets(open_socket);
     Ok(())
+}
+
+/// The page's connection to the other players, who have numbers for addresses.
+struct PageSocket;
+
+/// The page has connected before it starts a game with others.
+fn open_socket(role: &Role) -> io::Result<(Box<dyn Socket>, SocketAddr)> {
+    match role {
+        Role::Host(_) => eprintln!("[net] hosting; others can join at any time"),
+        Role::Join(game) => eprintln!("[net] joining {game}"),
+    }
+    Ok((Box::new(PageSocket), address(0)))
+}
+
+fn address(player: u32) -> SocketAddr {
+    let number = u16::try_from(player).expect("the relay's numbers fit");
+    SocketAddr::from(([0, 0, 0, 0], number))
+}
+
+impl Socket for PageSocket {
+    fn send(&self, to: SocketAddr, bytes: &[u8]) {
+        // SAFETY: only reads the bytes.
+        unsafe { js::net_send(to.port().into(), bytes.as_ptr(), bytes.len()) };
+    }
+
+    fn receive(&self, buffer: &mut [u8]) -> io::Result<Received> {
+        let mut from = 0;
+        // SAFETY: writes no more than fits, and a number.
+        let length =
+            unsafe { js::net_receive(buffer.as_mut_ptr(), buffer.len(), &raw mut from, 4) };
+        Ok(match length {
+            NOTHING => Received::Nothing,
+            GONE => Received::Gone(address(from)),
+            length => Received::Datagram(length as usize, address(from)),
+        })
+    }
 }
 
 /// Takes in what is pressed. Closing the page ends everything at once.

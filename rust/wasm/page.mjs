@@ -4,6 +4,7 @@
 // are workers that share its memory.
 
 import { Files } from './files.mjs';
+import { Ring } from './net-ring.mjs';
 import { INPUT_WORDS, watchInput } from './input.mjs';
 
 const PAGE = 65536;
@@ -30,12 +31,40 @@ export async function missing() {
 }
 
 /**
+ * Connects to others: `game` is {host: true} for a new game, or {join: <its code>}. `server` is
+ * where relay.mjs is, if not next to this page, and `lost` is called if it goes away. Returns
+ * what `start` needs, with the game's code as `code`. Throws an error for the player to read.
+ */
+export async function connect(game, { server = new URL('net', document.baseURI), lost } = {}) {
+    const url = new URL(server);
+    url.protocol = url.protocol.replace('http', 'ws');
+    url.search = game.host ? '?host' : `?join=${encodeURIComponent(game.join)}`;
+    const memory = Ring.memory();
+    const worker = new Worker(new URL('./net.mjs', import.meta.url), { type: 'module' });
+    worker.postMessage({ url: url.href, memory });
+    const { code, error } = await new Promise((answer) => {
+        worker.onmessage = ({ data }) => answer(data);
+        worker.onerror = (e) => answer({ error: e.message });
+    });
+    if (error) {
+        worker.terminate();
+        throw new Error(error);
+    }
+    worker.onmessage = ({ data }) => {
+        if (data.lost) lost?.();
+    };
+    const env = game.host ? { RECOMP_NET_HOST: '1' } : { RECOMP_NET_JOIN: code };
+    return { code, worker, memory, env };
+}
+
+/**
  * Starts a game. `options`:
  *
  *   program     the game, a compiled WebAssembly.Module
  *   canvas      what it draws on
  *   files       {path: Uint8Array} to begin with
  *   args, env   {name: value} for `env`
+ *   net         what `connect` returned, to play with others
  *   print       gets each line it prints
  *   message     gets each message for the player
  *   exited      gets its status when it ends
@@ -51,7 +80,7 @@ export async function start(options) {
     const files = new Files(fileMemory);
     for (const [path, bytes] of contents) files.put(path, bytes);
 
-    const workers = new Set();
+    const workers = new Set(options.net ? [options.net.worker] : []);
     let ended = false;
     const input = new Int32Array(new SharedArrayBuffer(INPUT_WORDS * 4));
     const stopInput = watchInput(input, print);
@@ -99,8 +128,9 @@ export async function start(options) {
         input,
         fileMemory,
         threads: new Int32Array(new SharedArrayBuffer(4)),
+        netMemory: options.net?.memory,
         args: ['game', ...options.args ?? []],
-        env: Object.entries(options.env ?? {}).map(([name, value]) => `${name}=${value}`),
+        env: Object.entries({ ...options.env, ...options.net?.env }).map(([name, value]) => `${name}=${value}`),
         start: performance.timeOrigin,
     };
     const startThread = (thread) => {
@@ -118,7 +148,10 @@ export async function start(options) {
         };
         const { port1, port2 } = new MessageChannel();
         renderer.postMessage({ port: port1 }, [port1]);
-        worker.postMessage({ ...shared, thread, renderer: port2 }, [port2]);
+        const channel = options.net && new MessageChannel();
+        if (channel) options.net.worker.postMessage({ port: channel.port1 }, [channel.port1]);
+        const ports = [port2, ...channel ? [channel.port2] : []];
+        worker.postMessage({ ...shared, thread, renderer: port2, net: channel?.port2 }, ports);
     };
     startThread(null);
 

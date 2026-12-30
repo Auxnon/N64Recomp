@@ -3,11 +3,14 @@
 //   node rust/wasm/serve.mjs <folder> [<port> [<address>]]
 //
 // It sends the headers that let the page share memory between threads. Browsers also ask for
-// HTTPS for that, except from this machine (localhost).
+// HTTPS for that, except from this machine (localhost). Players of the game it serves can also
+// play together, through it (relay.mjs).
 
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+
+import { relay } from './relay.mjs';
 
 const [folder, port = '8064', address = '127.0.0.1'] = process.argv.slice(2);
 if (!folder) {
@@ -42,6 +45,7 @@ const server = http.createServer((request, response) => {
     });
     fs.createReadStream(file).pipe(response);
 });
+relay(server);
 server.listen(Number(port), address, () => {
     console.log(`http://${address === '127.0.0.1' ? 'localhost' : address}:${server.address().port}/`);
 });

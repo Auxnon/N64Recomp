@@ -480,6 +480,26 @@ fn leaving_is_noticed_at_once() {
 }
 
 #[test]
+fn a_cut_line_is_noticed_at_once_if_the_socket_can_tell() {
+    let mut w = World::new(12);
+    w.host(LAN);
+    let (guest, stays) = (w.join(LAN, 0), w.join(LAN, 0));
+    w.run(5_000);
+    let port = w.port(guest);
+    w.cut_off.push(guest);
+    assert!(!w.machines[0].peer.gone(99));
+    assert!(w.machines[0].peer.gone(guest));
+    assert!(w.machines[guest].peer.gone(0));
+    let played = w.machines[0].played.len();
+    w.run(1_000);
+    assert!(w.machines[0].played.len() > played + 50);
+    assert!(w.machines[0].notices.contains(&Notice::Left { port }));
+    assert!(w.machines[guest].notices.contains(&Notice::HostLost));
+    assert!(w.machines[guest].played.len() > played + 50);
+    w.check_same(0, stays);
+}
+
+#[test]
 fn a_fifth_player_and_another_game_are_refused() {
     let mut w = World::new(11);
     w.host(LAN);

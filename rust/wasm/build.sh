@@ -18,7 +18,7 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 # Whatever else is given goes to cargo.
 wasm-pack build "$here/../recomp-web" --release --target web --no-typescript --no-pack \
     --out-dir "$folder/renderer" -- "$@"
-cp "$here"/index.html "$here"/{page,thread,renderer,renderer-messages,files,input,wasi}.mjs "$folder"
+cp "$here"/index.html "$here"/{page,thread,renderer,renderer-messages,files,input,net,net-ring,wasi}.mjs "$folder"
 cp "$game" "$folder/game.wasm"
 node -e 'console.log(JSON.stringify({ title: process.argv[1], keys: process.argv[2] }))' \
     "$title" "${KEYS:-}" > "$folder/game.json"

@@ -487,6 +487,26 @@ impl<A: Copy + Eq + Hash> Peer<A> {
         }
     }
 
+    /// Whoever is at this address has left without a word, or the line to them is cut. True if
+    /// that may have completed a frame.
+    pub fn gone(&mut self, address: A) -> bool {
+        match &self.role {
+            Role::Host(host) => {
+                let there = |c: &Client<A>| c.address == address;
+                let Some(i) = host.clients.iter().position(there) else {
+                    return false;
+                };
+                self.drop_client(i);
+                true
+            }
+            Role::Guest(guest) if guest.host == address => {
+                self.lose_host();
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn drop_client(&mut self, i: usize) {
         if let Role::Host(host) = &mut self.role {
             let port = host.clients.remove(i).port;

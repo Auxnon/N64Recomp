@@ -1,11 +1,12 @@
-//! A [`Peer`] on a UDP socket, with a thread that keeps it talking while the game runs.
+//! A [`Peer`] on a [`Socket`] (UDP, unless [`use_sockets`] says otherwise), with a thread that
+//! keeps it talking while the game runs.
 
 use std::collections::VecDeque;
 use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -47,8 +48,79 @@ pub struct Lag {
 
 type Datagram = (SocketAddr, Vec<u8>);
 
+/// What came in on a [`Socket`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Received {
+    Nothing,
+    /// So many bytes from this address.
+    Datagram(usize, SocketAddr),
+    /// Nothing will come from this address any more. (UDP can't tell.)
+    Gone(SocketAddr),
+}
+
+/// Carries datagrams. Like UDP it may lose some, or change their order.
+pub trait Socket: Send + Sync {
+    /// One that can't be sent is a lost one.
+    fn send(&self, to: SocketAddr, bytes: &[u8]);
+    /// Waits a few ms for something to come in.
+    fn receive(&self, buffer: &mut [u8]) -> io::Result<Received>;
+}
+
+impl Socket for UdpSocket {
+    fn send(&self, to: SocketAddr, bytes: &[u8]) {
+        let _ = self.send_to(bytes, to);
+    }
+
+    fn receive(&self, buffer: &mut [u8]) -> io::Result<Received> {
+        use io::ErrorKind::{TimedOut, WouldBlock};
+        match self.recv_from(buffer) {
+            Ok((length, from)) => Ok(Received::Datagram(length, from)),
+            Err(e) if matches!(e.kind(), WouldBlock | TimedOut) => Ok(Received::Nothing),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Opens a socket, and returns the host's address with it (as a host, its own).
+pub type Open = fn(&Role) -> io::Result<(Box<dyn Socket>, SocketAddr)>;
+
+static OPEN: OnceLock<Open> = OnceLock::new();
+
+/// Has games played over something other than UDP, as where there is none. Before the first
+/// [`Link`].
+pub fn use_sockets(open: Open) {
+    let _ = OPEN.set(open);
+}
+
+fn open_udp(role: &Role) -> io::Result<(Box<dyn Socket>, SocketAddr)> {
+    let explain =
+        |what: String| move |e: io::Error| io::Error::new(e.kind(), format!("{what}: {e}"));
+    let (socket, address) = match role {
+        Role::Host(port) => {
+            // IPv6's any-address takes IPv4 too, where there is IPv6.
+            let socket = UdpSocket::bind(("::", *port))
+                .or_else(|_| UdpSocket::bind(("0.0.0.0", *port)))
+                .map_err(explain(format!("can't host on UDP port {port}")))?;
+            let address = socket.local_addr()?;
+            eprintln!(
+                "[net] hosting on UDP port {}; others can join at any time",
+                address.port()
+            );
+            (socket, address)
+        }
+        Role::Join(address) => {
+            let host = resolve(address).map_err(explain(address.clone()))?;
+            let any = if host.is_ipv4() { "0.0.0.0" } else { "::" };
+            eprintln!("[net] joining {host}");
+            (UdpSocket::bind((any, 0))?, host)
+        }
+    };
+    socket.set_read_timeout(Some(Duration::from_millis(4)))?;
+    Ok((Box::new(socket), address))
+}
+
 struct Shared {
-    socket: UdpSocket,
+    socket: Box<dyn Socket>,
     since: Instant,
     peer: Mutex<Peer<SocketAddr>>,
     /// Signalled when a frame may have been completed.
@@ -74,8 +146,7 @@ impl Shared {
     fn send(&self, out: Vec<Datagram>) {
         let Some(lag) = self.lag else {
             for (to, bytes) in out {
-                // A datagram that can't be sent is a lost one, which the protocol expects.
-                let _ = self.socket.send_to(&bytes, to);
+                self.socket.send(to, &bytes);
             }
             return;
         };
@@ -94,7 +165,7 @@ impl Shared {
         let now = Instant::now();
         held.retain(|(due, (to, bytes))| {
             if *due <= now {
-                let _ = self.socket.send_to(bytes, to);
+                self.socket.send(*to, bytes);
             }
             *due > now
         });
@@ -104,19 +175,16 @@ impl Shared {
         let mut buffer = [0; 2048];
         let mut told = Instant::now();
         while !self.stop.load(Ordering::Relaxed) {
-            let received = self.socket.recv_from(&mut buffer);
+            let received = self.socket.receive(&mut buffer);
             let mut out = Vec::new();
             let mut peer = self.peer();
             let mut news = false;
             match received {
-                Ok((length, from)) => {
+                Ok(Received::Datagram(length, from)) => {
                     news = peer.receive(from, &buffer[..length], self.now(), &mut out);
                 }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) => {}
+                Ok(Received::Gone(address)) => news = peer.gone(address),
+                Ok(Received::Nothing) => {}
                 // Such as the other side's machine refusing the port: not up yet, or gone.
                 Err(_) => std::thread::sleep(Duration::from_millis(1)),
             }
@@ -177,6 +245,7 @@ impl Shared {
 
 pub struct Link {
     shared: Arc<Shared>,
+    address: SocketAddr,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -196,35 +265,17 @@ fn resolve(address: &str) -> io::Result<SocketAddr> {
 impl Link {
     /// `game` tells apart games that can't be played together.
     pub fn new(config: &NetConfig, game: u64, frame_ms: f64) -> io::Result<Self> {
-        let explain =
-            |what: String| move |e: io::Error| io::Error::new(e.kind(), format!("{what}: {e}"));
         let random = RandomState::new();
         let since = Instant::now();
-        let (socket, peer) = match &config.role {
-            Role::Host(port) => {
-                // IPv6's any-address takes IPv4 too, where there is IPv6.
-                let socket = UdpSocket::bind(("::", *port))
-                    .or_else(|_| UdpSocket::bind(("0.0.0.0", *port)))
-                    .map_err(explain(format!("can't host on UDP port {port}")))?;
-                eprintln!(
-                    "[net] hosting on UDP port {}; others can join at any time",
-                    socket.local_addr()?.port()
-                );
-                (socket, Peer::host(game, frame_ms, config.delay))
-            }
-            Role::Join(address) => {
-                let host = resolve(address).map_err(explain(address.clone()))?;
-                let any = if host.is_ipv4() { "0.0.0.0" } else { "::" };
-                let socket = UdpSocket::bind((any, 0))?;
-                eprintln!("[net] joining {host}");
+        let open = OPEN.get().copied().unwrap_or(open_udp);
+        let (socket, address) = open(&config.role)?;
+        let peer = match config.role {
+            Role::Host(_) => Peer::host(game, frame_ms, config.delay),
+            Role::Join(_) => {
                 let nonce = random.hash_one(Instant::now());
-                (
-                    socket,
-                    Peer::join(game, host, nonce, frame_ms, config.delay),
-                )
+                Peer::join(game, address, nonce, frame_ms, config.delay)
             }
         };
-        socket.set_read_timeout(Some(Duration::from_millis(4)))?;
         let shared = Arc::new(Shared {
             socket,
             since,
@@ -243,12 +294,14 @@ impl Link {
         })?;
         Ok(Self {
             shared,
+            address,
             thread: Some(thread),
         })
     }
 
-    pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.shared.socket.local_addr()
+    /// The host's address (as a host, this machine's own).
+    pub fn address(&self) -> SocketAddr {
+        self.address
     }
 
     /// Whether the game should run as fast as it can, to catch up.
@@ -350,7 +403,7 @@ impl Drop for Link {
         self.shared.peer().leave(&mut out);
         for _ in 0..3 {
             for (to, bytes) in &out {
-                let _ = self.shared.socket.send_to(bytes, *to);
+                self.shared.socket.send(*to, bytes);
             }
         }
     }
@@ -385,7 +438,7 @@ mod tests {
             lag,
         };
         let host = Link::new(&config(Role::Host(0), None), 1, FRAME_MS).unwrap();
-        let port = host.local_addr().unwrap().port();
+        let port = host.address().port();
         let lag = Some(Lag {
             ms: 5,
             jitter: 3,
@@ -421,7 +474,7 @@ mod tests {
             lag: None,
         };
         let host = Link::new(&config(Role::Host(0)), 1, FRAME_MS).unwrap();
-        let address = format!("localhost:{}", host.local_addr().unwrap().port());
+        let address = format!("localhost:{}", host.address().port());
         let guest = Link::new(&config(Role::Join(address)), 2, FRAME_MS).unwrap();
         assert_eq!(guest.frame(0, Pad::IDLE, || false), None);
         assert!(guest.refused());

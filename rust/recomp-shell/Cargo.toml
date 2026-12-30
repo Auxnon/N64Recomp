@@ -8,7 +8,8 @@ repository.workspace = true
 # As recomp-render.
 rust-version = "1.88"
 
-[dependencies]
+# In a browser JavaScript has all this (src/web.rs).
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 cpal = "0.18"
 gilrs = "0.11"
 winit = "0.30"

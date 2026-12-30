@@ -5,7 +5,8 @@ import { DRAW, SHOW, TAKEN, SENT } from './renderer-messages.mjs';
 import { wasi } from './wasi.mjs';
 
 onmessage = ({ data }) => {
-    const { module, memory, threads, fileMemory, args, env, start, thread, renderer, sync } = data;
+    const { module, memory, threads, fileMemory, args, env, start, thread } = data;
+    const { renderer, sync, input } = data;
 
     // Lines are printed whole.
     const partial = ['', '', ''];
@@ -53,6 +54,9 @@ onmessage = ({ data }) => {
             draw: (task, only_other_images, game, bytes) =>
                 tell(DRAW, task, 16, only_other_images !== 0, game, bytes),
             show: (vi, game, bytes) => tell(SHOW, vi, 14, false, game, bytes),
+            input(at, count) {
+                new Int32Array(memory.buffer, at, count).set(input.subarray(0, count));
+            },
             message(at, bytes) {
                 const text = new Uint8Array(memory.buffer, at, bytes).slice();
                 postMessage({ message: new TextDecoder().decode(text) });

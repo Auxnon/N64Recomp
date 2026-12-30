@@ -40,7 +40,7 @@ host = ["scheduler", "dep:libc", "dep:twox-hash"]
 # The same with a window, sound and gamepads.
 desktop = ["host", "fast3d", "dep:recomp-shell"]
 # The same in a browser, which has them in JavaScript (rust/wasm). Lockstep mode only.
-web = ["host"]
+web = ["host", "dep:recomp-shell"]
 
 # `cargo test -p recomp-runtime --features host --test host`
 [[test]]

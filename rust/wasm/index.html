@@ -17,6 +17,7 @@
     <h1></h1>
     <p>Choose your copy of the game (<code>.z64</code>). It stays on this computer.</p>
     <p><input type="file" id="rom" accept=".z64" disabled></p>
+    <p>To use a gamepad, press a button on it. <span id="keys"></span></p>
     <p id="message" role="status"></p>
 </main>
 <canvas></canvas>
@@ -43,9 +44,10 @@
     const query = [...new URLSearchParams(location.search)];
     const settings = Object.fromEntries(query.filter(([name]) => /^[A-Z0-9_]+$/.test(name)));
 
-    const { title } = await (await fetch('game.json')).json();
+    const { title, keys } = await (await fetch('game.json')).json();
     document.title = title;
     document.querySelector('h1').textContent = title;
+    document.querySelector('#keys').textContent = keys;
     const program = WebAssembly.compileStreaming(fetch('game.wasm'));
 
     const play = async (rom) => {

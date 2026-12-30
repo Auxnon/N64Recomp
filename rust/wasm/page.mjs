@@ -4,6 +4,7 @@
 // are workers that share its memory.
 
 import { Files } from './files.mjs';
+import { INPUT_WORDS, watchInput } from './input.mjs';
 
 const PAGE = 65536;
 /** The most memory the program may use, as Rust links it by default. */
@@ -52,9 +53,12 @@ export async function start(options) {
 
     const workers = new Set();
     let ended = false;
+    const input = new Int32Array(new SharedArrayBuffer(INPUT_WORDS * 4));
+    const stopInput = watchInput(input, print);
     const end = (status) => {
         if (ended) return;
         ended = true;
+        stopInput();
         for (const worker of workers) worker.terminate();
         exited(status);
     };
@@ -92,6 +96,7 @@ export async function start(options) {
         module: options.program,
         memory,
         sync,
+        input,
         fileMemory,
         threads: new Int32Array(new SharedArrayBuffer(4)),
         args: ['game', ...options.args ?? []],

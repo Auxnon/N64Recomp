@@ -613,7 +613,11 @@ So that a friend can join a game of Gauntlet without building anything.
     nor on other graphics cards.
   - On Linux, Chrome doesn't use the graphics card for WebGPU by itself: see the README of
     Gauntlet's repo.
-- Still to do: input and sound, keeping saves, the network (WebRTC, as browsers have no
+- **Step 3 (2026-12-30): the keyboard and gamepads, in Chrome.** The page (`input.mjs`) writes what
+  is pressed into shared memory, and `recomp-shell`'s `web.rs` reads it there, so a game maps
+  buttons as it does on the desktop. Only gamepads whose layout the browser knows ("standard")
+  are used. Tried in Chrome on Linux with a virtual Xbox 360 pad.
+- Still to do: sound, keeping saves, the network (WebRTC, as browsers have no
   UDP), and the check on return addresses that
   `cxx/state.rs` makes before it takes over another machine's game, which has no counterpart in
   WebAssembly.

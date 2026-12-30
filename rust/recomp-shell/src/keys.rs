@@ -2,7 +2,23 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use winit::keyboard::KeyCode;
+#[cfg(target_family = "wasm")]
+pub use browser::KeyCode;
+#[cfg(not(target_family = "wasm"))]
+pub use winit::keyboard::KeyCode;
+
+#[cfg(target_family = "wasm")]
+mod browser {
+    /// winit's names, for the keys that have a [`usage`](super::usage). A browser gives keys
+    /// the same ones.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[rustfmt::skip]
+    pub enum KeyCode {
+        KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM,
+        KeyN, KeyO, KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ,
+        Enter, Escape, Backspace, Tab, Space, ArrowRight, ArrowLeft, ArrowDown, ArrowUp,
+    }
+}
 
 /// The keys held right now, one bit each.
 #[derive(Debug, Default)]
@@ -27,10 +43,15 @@ impl Keys {
         self.0[usize::from(usage / 64)].load(Ordering::Relaxed) >> (usage % 64) & 1 != 0
     }
 
-    pub fn release_all(&self) {
-        for word in &self.0 {
-            word.store(0, Ordering::Relaxed);
+    /// Makes these the keys that are held: usage 0 is the lowest bit of the first word.
+    pub fn set_all(&self, held: [u64; 4]) {
+        for (word, held) in self.0.iter().zip(held) {
+            word.store(held, Ordering::Relaxed);
         }
+    }
+
+    pub fn release_all(&self) {
+        self.set_all([0; 4]);
     }
 }
 
@@ -97,6 +118,8 @@ mod tests {
         assert!(!keys.held(4) && keys.held(79));
         keys.release_all();
         assert!(!keys.held(79));
+        keys.set_all([1 << 5, 1 << 15, 0, 0]);
+        assert!(keys.held(5) && keys.held(79) && !keys.held(4));
     }
 
     #[test]

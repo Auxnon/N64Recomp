@@ -6,6 +6,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use recomp_lockstep::hash::RDRAM_BYTES;
+use recomp_shell::web;
 
 use super::{Game, game};
 use crate::cxx::lockstep::LOCKSTEP;
@@ -22,6 +23,8 @@ mod js {
         /// Has the renderer show what the 14 VI registers select. Returns once it is about to; it
         /// may copy the game's memory before.
         pub fn show(vi: *const u32, memory: *const u8, bytes: usize);
+        /// Writes down what is pressed, as `recomp_shell::web` reads it.
+        pub fn input(words: *mut i32, count: usize);
         /// Shows the player a message, in UTF-8.
         pub fn message(text: *const u8, bytes: usize);
     }
@@ -34,8 +37,12 @@ pub fn open(_game: &Game) -> Result<(), String> {
     Ok(())
 }
 
-/// Closing the page ends everything at once.
+/// Takes in what is pressed. Closing the page ends everything at once.
 pub fn poll() -> bool {
+    let mut words = [0; web::WORDS];
+    // SAFETY: writes this many words.
+    unsafe { js::input(words.as_mut_ptr(), words.len()) };
+    web::update(&words);
     true
 }
 

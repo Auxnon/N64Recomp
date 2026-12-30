@@ -18,11 +18,14 @@ doctest = false
 recomp-abi = { path = "../recomp-abi" }
 recomp-lockstep = { path = "../recomp-lockstep" }
 recomp-render = { path = "../recomp-render", optional = true }
+recomp-shell = { path = "../recomp-shell", optional = true }
 
 [features]
 default = ["tlb-stub", "scheduler"]
 # The fast3d-rs renderer (rust/recomp-render).
 fast3d = ["dep:recomp-render"]
+# The window, keyboard, gamepads and sound (rust/recomp-shell), for a game without SDL.
+shell = ["dep:recomp-shell"]
 # librecomp's empty osUnmapTLBAll. Turn off for a game that defines its own (one that
 # emulates the TLB), or the two definitions collide at link time.
 tlb-stub = []

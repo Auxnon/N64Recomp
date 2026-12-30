@@ -49,30 +49,39 @@ thread_local! {
     static CONTEXT: RefCell<Option<Fast3dContext>> = const { RefCell::new(None) };
 }
 
+/// Creates the renderer for the calling (graphics) thread, on the surface `surface` makes.
+/// Returns `false` and prints why on failure.
 fn create(
-    system: u32,
-    display: *mut c_void,
-    window: u64,
+    surface: impl FnOnce(&wgpu::Instance) -> Result<wgpu::Surface<'static>, String>,
+    width: u32,
+    height: u32,
+) -> bool {
+    match try_create(surface, width, height) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("[fast3d] renderer setup failed: {e}");
+            false
+        }
+    }
+}
+
+/// As [`recomp_render_fast3d_create`], for a window that Rust owns.
+pub fn create_on(window: impl Into<wgpu::SurfaceTarget<'static>>, width: u32, height: u32) -> bool {
+    let surface =
+        |instance: &wgpu::Instance| instance.create_surface(window).map_err(|e| e.to_string());
+    create(surface, width, height)
+}
+
+fn try_create(
+    surface: impl FnOnce(&wgpu::Instance) -> Result<wgpu::Surface<'static>, String>,
     width: u32,
     height: u32,
 ) -> Result<(), String> {
     diag::install_logger();
     let mem = recomp_abi::guest_memory()
         .ok_or("RDRAM isn't registered (recomp_abi_install_guest_memory)")?;
-    let system = WindowSystem::from_c(system).ok_or(format!("unknown window system {system}"))?;
     let instance = wgpu::Instance::default();
-    #[allow(unsafe_code)]
-    // SAFETY: the caller of `recomp_render_fast3d_create` guarantees the handles.
-    let surface = unsafe {
-        surface::create_surface(
-            &instance,
-            NativeWindow {
-                system,
-                display,
-                window,
-            },
-        )?
-    };
+    let surface = surface(&instance)?;
     let context = Fast3dContext::new(instance, surface, width, height, *mem)?;
     CONTEXT.with_borrow_mut(|slot| *slot = Some(context));
     Ok(())
@@ -94,13 +103,18 @@ pub unsafe extern "C" fn recomp_render_fast3d_create(
     width: u32,
     height: u32,
 ) -> bool {
-    match create(system, display, window, width, height) {
-        Ok(()) => true,
-        Err(e) => {
-            eprintln!("[fast3d] renderer setup failed: {e}");
-            false
-        }
-    }
+    let surface = |instance: &wgpu::Instance| {
+        let system =
+            WindowSystem::from_c(system).ok_or(format!("unknown window system {system}"))?;
+        let window = NativeWindow {
+            system,
+            display,
+            window,
+        };
+        // SAFETY: from the caller.
+        unsafe { surface::create_surface(instance, window) }
+    };
+    create(surface, width, height)
 }
 
 /// Draws one graphics task's display list.

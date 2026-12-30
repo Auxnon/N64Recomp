@@ -1,0 +1,14 @@
+[package]
+name = "recomp-shell"
+description = "Window, keyboard, gamepads and sound for recompiled games, with C entry points"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+# As recomp-render.
+rust-version = "1.88"
+
+[dependencies]
+cpal = "0.18"
+gilrs = "0.11"
+winit = "0.30"

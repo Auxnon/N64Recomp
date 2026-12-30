@@ -1,5 +1,6 @@
 // fast3d-rs renderer for N64ModernRuntime games (rust/recomp-render). Linux only for now:
-// it takes the SDL window that ultramodern::renderer::WindowHandle holds there.
+// it takes the window that ultramodern::renderer::WindowHandle holds there, which is SDL's, or
+// rust/recomp-shell's with RECOMP_RUST_SHELL.
 #ifndef FAST3D_RENDER_CONTEXT_HPP
 #define FAST3D_RENDER_CONTEXT_HPP
 

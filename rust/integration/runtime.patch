@@ -1,3 +1,56 @@
+diff --git a/librecomp/CMakeLists.txt b/librecomp/CMakeLists.txt
+index 9c4bf53..8d9858c 100644
+--- a/librecomp/CMakeLists.txt
++++ b/librecomp/CMakeLists.txt
+@@ -16,11 +16,6 @@ add_library(librecomp STATIC
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/flash.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/heap.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/math_routines.cpp"
+-    "${CMAKE_CURRENT_SOURCE_DIR}/src/mods.cpp"
+-    "${CMAKE_CURRENT_SOURCE_DIR}/src/mod_events.cpp"
+-    "${CMAKE_CURRENT_SOURCE_DIR}/src/mod_hooks.cpp"
+-    "${CMAKE_CURRENT_SOURCE_DIR}/src/mod_manifest.cpp"
+-    "${CMAKE_CURRENT_SOURCE_DIR}/src/mod_config_api.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/overlays.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/pak.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src/pi.cpp"
+@@ -34,6 +29,20 @@ add_library(librecomp STATIC
+     "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/o1heap/o1heap/o1heap.c"
+ )
+ 
++# Off leaves out loading mods, and with it the recompiler that runs their code.
++option(RECOMP_MODS "Support mods" ON)
++if (RECOMP_MODS)
++    target_sources(librecomp PRIVATE
++        "${CMAKE_CURRENT_SOURCE_DIR}/src/mods.cpp"
++        "${CMAKE_CURRENT_SOURCE_DIR}/src/mod_events.cpp"
++        "${CMAKE_CURRENT_SOURCE_DIR}/src/mod_hooks.cpp"
++        "${CMAKE_CURRENT_SOURCE_DIR}/src/mod_manifest.cpp"
++        "${CMAKE_CURRENT_SOURCE_DIR}/src/mod_config_api.cpp"
++    )
++else()
++    target_compile_definitions(librecomp PRIVATE RECOMP_NO_MODS)
++endif()
++
+ target_include_directories(librecomp PUBLIC
+     "${CMAKE_CURRENT_SOURCE_DIR}/include"
+     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+@@ -57,7 +66,12 @@ if (WIN32)
+ endif()
+ 
+ add_subdirectory(${PROJECT_SOURCE_DIR}/../thirdparty/miniz ${CMAKE_CURRENT_BINARY_DIR}/miniz)
+-add_subdirectory(${PROJECT_SOURCE_DIR}/../N64Recomp ${CMAKE_CURRENT_BINARY_DIR}/N64Recomp EXCLUDE_FROM_ALL)
+-
+-target_link_libraries(librecomp PRIVATE ultramodern N64Recomp LiveRecomp)
++target_link_libraries(librecomp PRIVATE ultramodern)
++if (RECOMP_MODS)
++    add_subdirectory(${PROJECT_SOURCE_DIR}/../N64Recomp ${CMAKE_CURRENT_BINARY_DIR}/N64Recomp EXCLUDE_FROM_ALL)
++    target_link_libraries(librecomp PRIVATE N64Recomp LiveRecomp)
++else()
++    # Its headers are part of the runtime's.
++    target_include_directories(librecomp PRIVATE "${PROJECT_SOURCE_DIR}/../N64Recomp/include")
++endif()
+ target_link_libraries(librecomp PUBLIC miniz)
 diff --git a/librecomp/src/cont.cpp b/librecomp/src/cont.cpp
 index 7ad6c21..0a8ffa0 100644
 --- a/librecomp/src/cont.cpp
@@ -256,10 +309,66 @@ index 944e9fe..d2017a4 100644
 +
 +#endif
 diff --git a/librecomp/src/recomp.cpp b/librecomp/src/recomp.cpp
-index 8a03dbd..b95af1a 100644
+index 8a03dbd..9155897 100644
 --- a/librecomp/src/recomp.cpp
 +++ b/librecomp/src/recomp.cpp
-@@ -398,9 +398,14 @@ recomp::RomValidationError recomp::select_rom(const std::filesystem::path& rom_p
+@@ -22,8 +22,10 @@
+ #include "ultramodern/ultramodern.hpp"
+ #include "ultramodern/error_handling.hpp"
+ #include "librecomp/addresses.hpp"
++#ifndef RECOMP_NO_MODS
+ #include "librecomp/mods.hpp"
+ #include "recompiler/live_recompiler.h"
++#endif
+ 
+ #ifdef _WIN32
+ #    define WIN32_LEAN_AND_MEAN
+@@ -47,14 +49,18 @@ enum GameStatus {
+ // Mutexes
+ std::mutex game_roms_mutex;
+ std::mutex current_game_mutex;
++#ifndef RECOMP_NO_MODS
+ std::mutex mod_context_mutex{};
++#endif
+ 
+ // Global variables
+ std::filesystem::path config_path;
+ // Maps game_id to the game's entry.
+ std::unordered_map<std::u8string, recomp::GameEntry> game_roms {};
++#ifndef RECOMP_NO_MODS
+ // The global mod context.
+ std::unique_ptr<recomp::mods::ModContext> mod_context = std::make_unique<recomp::mods::ModContext>();
++#endif
+ // The project's version.
+ recomp::Version project_version;
+ // The current game's save type.
+@@ -74,14 +80,17 @@ bool recomp::register_game(const recomp::GameEntry& entry) {
+         std::lock_guard<std::mutex> lock(game_roms_mutex);
+         game_roms.insert({ entry.game_id, entry });
+     }
++#ifndef RECOMP_NO_MODS
+     if (!entry.mod_game_id.empty()) {
+         std::lock_guard<std::mutex> lock(mod_context_mutex);
+         mod_context->register_game(entry.mod_game_id);
+     }
++#endif
+ 
+     return true;
+ }
+ 
++#ifndef RECOMP_NO_MODS
+ void recomp::mods::initialize_mods() {
+     N64Recomp::live_recompiler_init();
+     std::filesystem::create_directories(config_path / mods_directory);
+@@ -148,6 +157,7 @@ recomp::mods::DependencyStatus recomp::mods::is_dependency_met(size_t mod_index,
+     std::lock_guard mod_lock{ mod_context_mutex };
+     return mod_context->is_dependency_met(mod_index, dependency_id);
+ }
++#endif
+ 
+ bool check_hash(const std::vector<uint8_t>& rom_data, uint64_t expected_hash) {
+     uint64_t calculated_hash = XXH3_64bits(rom_data.data(), rom_data.size());
+@@ -398,9 +408,14 @@ recomp::RomValidationError recomp::select_rom(const std::filesystem::path& rom_p
      return recomp::RomValidationError::Good;
  }
  
@@ -274,7 +383,7 @@ index 8a03dbd..b95af1a 100644
  
  enum class StatusReg {
      FR = 0x04000000,
-@@ -460,6 +465,11 @@ extern "C" void do_break(uint32_t vram) {
+@@ -460,6 +475,11 @@ extern "C" void do_break(uint32_t vram) {
  std::optional<std::u8string> current_game = std::nullopt;
  std::atomic<GameStatus> game_status = GameStatus::None;
  
@@ -286,7 +395,7 @@ index 8a03dbd..b95af1a 100644
  void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t arg) {
      auto find_it = game_roms.find(current_game.value());
      const recomp::GameEntry& game_entry = find_it->second;
-@@ -474,10 +484,23 @@ void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t ar
+@@ -474,10 +494,23 @@ void run_thread_function(uint8_t* rdram, uint64_t addr, uint64_t sp, uint64_t ar
          game_entry.thread_create_callback(rdram, &ctx);
      }
  
@@ -310,7 +419,38 @@ index 8a03dbd..b95af1a 100644
  void init(uint8_t* rdram, recomp_context* ctx, gpr entrypoint) {
      // Initialize the overlays
      recomp::overlays::init_overlays();
-@@ -683,11 +706,16 @@ bool wait_for_game_started(uint8_t* rdram, recomp_context* context) {
+@@ -545,6 +578,7 @@ void ultramodern::quit() {
+     current_game.reset();
+ }
+ 
++#ifndef RECOMP_NO_MODS
+ void recomp::mods::enable_mod(const std::string& mod_id, bool enabled) {
+     std::lock_guard lock { mod_context_mutex };
+     return mod_context->enable_mod(mod_id, enabled, true);
+@@ -634,6 +668,7 @@ void recomp::mods::set_mod_index(const std::string &mod_game_id, const std::stri
+     std::lock_guard lock{ mod_context_mutex };
+     return mod_context->set_mod_index(mod_game_id, mod_id, index);
+ }
++#endif
+ 
+ bool wait_for_game_started(uint8_t* rdram, recomp_context* context) {
+     game_status.wait(GameStatus::None);
+@@ -655,6 +690,7 @@ bool wait_for_game_started(uint8_t* rdram, recomp_context* context) {
+                 }
+ 
+                 uint32_t mod_ram_used = 0;
++#ifndef RECOMP_NO_MODS
+                 if (!game_entry.mod_game_id.empty()) {
+                     std::vector<recomp::mods::ModLoadErrorDetails> mod_load_errors;
+                     {
+@@ -677,17 +713,23 @@ bool wait_for_game_started(uint8_t* rdram, recomp_context* context) {
+                         return false;
+                     }
+                 }
++#endif
+ 
+                 recomp::init_heap(rdram, recomp::mod_rdram_start + mod_ram_used);
+ 
                  save_type = game_entry.save_type;
                  ultramodern::init_saving(rdram);
  
@@ -327,7 +467,7 @@ index 8a03dbd..b95af1a 100644
              }
              return true;
  
-@@ -722,6 +750,34 @@ bool recomp::flashram_allowed() {
+@@ -722,6 +764,34 @@ bool recomp::flashram_allowed() {
          save_type == SaveType::AllowAll;
  }
  
@@ -362,7 +502,18 @@ index 8a03dbd..b95af1a 100644
  void recomp::start(
      const recomp::Version& version,
      ultramodern::renderer::WindowHandle window_handle,
-@@ -798,6 +854,13 @@ void recomp::start(
+@@ -763,8 +833,10 @@ void recomp::start(
+         }
+     }
+ 
++#ifndef RECOMP_NO_MODS
+     recomp::mods::initialize_mods();
+     recomp::mods::scan_mods();
++#endif
+ 
+     // Allocate rdram without comitting it. Use a platform-specific virtual allocation function
+     // that initializes to zero. Protect the region above the memory size to catch accesses to invalid addresses.
+@@ -798,9 +870,18 @@ void recomp::start(
          return;
      }
  
@@ -374,8 +525,13 @@ index 8a03dbd..b95af1a 100644
 +#endif
 +
      recomp::register_heap_exports();
++#ifndef RECOMP_NO_MODS
      recomp::mods::register_config_exports();
      recomp::mods::register_hook_exports();
++#endif
+ 
+     std::thread game_thread{[](ultramodern::renderer::WindowHandle window_handle, uint8_t* rdram) {
+         debug_printf("[Recomp] Starting\n");
 diff --git a/librecomp/src/ultra_stubs.cpp b/librecomp/src/ultra_stubs.cpp
 index 9dd263b..c719b08 100644
 --- a/librecomp/src/ultra_stubs.cpp
@@ -420,6 +576,28 @@ index e0d367e..a53cc5e 100644
  }
  
  extern "C" void osSetThreadPri_recomp(uint8_t* rdram, recomp_context* ctx) {
+diff --git a/ultramodern/include/ultramodern/renderer_context.hpp b/ultramodern/include/ultramodern/renderer_context.hpp
+index 43032ea..48afd9d 100644
+--- a/ultramodern/include/ultramodern/renderer_context.hpp
++++ b/ultramodern/include/ultramodern/renderer_context.hpp
+@@ -25,6 +25,7 @@
+ #include "config.hpp"
+ 
+ struct SDL_Window;
++struct RecompShellWindow;
+ 
+ namespace ultramodern {
+     namespace renderer {
+@@ -53,6 +54,9 @@ namespace ultramodern {
+             DWORD thread_id = (DWORD)-1;
+             auto operator<=>(const WindowHandle&) const = default;
+         };
++#elif defined(RECOMP_RUST_SHELL)
++        // n64recomp/rust/recomp-shell's window.
++        using WindowHandle = RecompShellWindow*;
+ // TODO add a native window handle option here (Display/Window for x11 and ANativeWindow for Android) as a compile-time option.
+ #elif defined(__linux__) || defined(__ANDROID__)
+         using WindowHandle = SDL_Window*;
 diff --git a/ultramodern/src/events.cpp b/ultramodern/src/events.cpp
 index 46f63f1..9feb155 100644
 --- a/ultramodern/src/events.cpp

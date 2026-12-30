@@ -20,6 +20,8 @@ pub mod events;
 pub mod lockstep;
 #[cfg(feature = "scheduler")]
 pub mod sched;
+#[cfg(all(feature = "shell", feature = "fast3d"))]
+pub mod shell;
 #[cfg(feature = "scheduler")]
 pub mod state;
 #[cfg(feature = "scheduler")]

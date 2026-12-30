@@ -50,6 +50,8 @@ typedef struct {
  * Returns false (and prints why) on failure. */
 bool recomp_render_fast3d_create(uint32_t window_system, void* display, uint64_t window,
                                  uint32_t width, uint32_t height);
+/* The same for the window of rust/recomp-shell (in recomp-runtime with both features). */
+bool recomp_render_fast3d_create_in_shell(void);
 void recomp_render_fast3d_send_dl(RecompRenderGfxTask task);
 /* width and height are the window's size in pixels. */
 void recomp_render_fast3d_update_screen(RecompRenderViRegs vi, uint32_t width, uint32_t height);

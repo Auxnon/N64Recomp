@@ -231,8 +231,9 @@ Which side hosts the build:
    `(&GuestMemory, &mut RecompContext)`. The body of every exported function is safe code.
 3. `GameFn::call`: calling an `unsafe extern "C" fn(*mut u8, *mut recomp_context)`
    (`LOOKUP_FUNC` targets, thread entry points).
-4. Creating a wgpu surface from the SDL window's raw handles.
-5. The C boundary with the runtime still in C++ (`recomp-runtime/src/cxx/`), both ways:
+4. Creating a wgpu surface from the SDL window's raw handles (not needed with `recomp-shell`).
+5. The C boundary with the runtime still in C++ (`recomp-runtime/src/cxx/`, and
+   `recomp-shell/src/ffi.rs` with the game's `main`), both ways:
    one thin safe wrapper per C function Rust calls, and the `recomp_rs_*` entry points C++
    forwards into (taking C strings and buffers), plus the libultra functions the C++ calls
    by their C names (`osSendMesg`). No other module touches C. It shrinks as those parts are
@@ -535,6 +536,13 @@ Notes:
     SI messages and every callback call must match. The reference carries the two fixes as
     marked edits. Each of seven planted bugs fails it, and so does reverting either fix.
 - At the end, switch the build so Cargo hosts it (see Layout).
+  - Step 5b (2026-12-30): Gauntlet's window, keyboard, gamepads and sound are in
+    `recomp-shell` (winit, gilrs, cpal) instead of SDL, and it is built without RT64 (an
+    option, for comparing) and without mods (`RECOMP_MODS`). MM keeps all three. The same
+    scripted level gives the same memory for 5,211 frames and the same pictures as the SDL
+    build. Keys and focus were tried on a private X server, and a gamepad with `uinput`.
+    The entry points return C's `bool` as a byte: rustc 1.99.0 leaves the rest of the byte
+    undefined for a Rust `bool` (1.99.1 doesn't).
 
 ### Phase 6 (optional): generating Rust instead of C
 

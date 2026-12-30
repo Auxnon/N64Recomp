@@ -11,6 +11,9 @@
 #include <cstring>
 #include <utility>
 
+#ifdef RECOMP_RUST_SHELL
+#include "recomp_shell.h"
+#else
 #include <SDL.h>
 #include <SDL_syswm.h>
 // Xlib macros from SDL_syswm.h that collide with names in ultramodern's headers.
@@ -21,6 +24,7 @@
 #undef False
 #undef True
 #undef LockMask
+#endif
 
 #include "recomp_render.h"
 
@@ -36,6 +40,9 @@ public:
         setup_result = ultramodern::renderer::SetupResult::GraphicsDeviceNotFound;
         chosen_api = ultramodern::renderer::GraphicsApi::Vulkan;
 
+#ifdef RECOMP_RUST_SHELL
+        created = recomp_render_fast3d_create_in_shell();
+#else
         SDL_SysWMinfo info;
         SDL_VERSION(&info.version);
         if (!SDL_GetWindowWMInfo(window, &info)) {
@@ -66,10 +73,11 @@ public:
                 return;
         }
 
-        int width = 0;
-        int height = 0;
-        SDL_GetWindowSizeInPixels(window, &width, &height);
+        uint32_t width = 0;
+        uint32_t height = 0;
+        window_size(width, height);
         created = recomp_render_fast3d_create(system, display, native_window, width, height);
+#endif
         if (created) {
             setup_result = ultramodern::renderer::SetupResult::Success;
         }
@@ -110,9 +118,9 @@ public:
         }
         RecompRenderViRegs vi;
         std::memcpy(&vi, ultramodern::renderer::get_vi_regs(), sizeof(vi));
-        int width = 0;
-        int height = 0;
-        SDL_GetWindowSizeInPixels(window, &width, &height);
+        uint32_t width = 0;
+        uint32_t height = 0;
+        window_size(width, height);
         recomp_render_fast3d_update_screen(vi, width, height);
     }
 
@@ -132,7 +140,20 @@ public:
     }
 
 private:
-    SDL_Window* window;
+    // The window's size in pixels.
+    void window_size(uint32_t& width, uint32_t& height) const {
+#ifdef RECOMP_RUST_SHELL
+        recomp_shell_size(&width, &height);
+#else
+        int w = 0;
+        int h = 0;
+        SDL_GetWindowSizeInPixels(window, &w, &h);
+        width = w;
+        height = h;
+#endif
+    }
+
+    ultramodern::renderer::WindowHandle window;
     std::function<void()> on_first_screen_update;
     bool created = false;
 };

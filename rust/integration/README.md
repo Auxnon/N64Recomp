@@ -106,23 +106,31 @@ What to expect:
   - `RECOMP_RENDER_LOG=info` (or `debug`, `trace`) shows fast3d's own log.
 - A display list that faults reading memory is dropped whole, so a black or frozen frame
   with `MemoryRead` diagnostics points at an address problem.
-- The window is created by SDL on X11 or Wayland. Graphics settings, resolution scaling,
+- The window is created by SDL (or recomp-shell, below) on X11 or Wayland. Graphics settings, resolution scaling,
   widescreen and frame interpolation are ignored.
 
 ### Gauntlet Legends
 
 [gauntlet-legends-recomp](https://github.com/Auxnon/gauntlet-legends-recomp) (expected at
-`../gauntlet-legends-recomp`) has the two CMake options itself, and pins the same
+`../gauntlet-legends-recomp`) always uses the Rust runtime and fast3d, and pins the same
 N64ModernRuntime commit as Zelda64Recomp, so only the runtime needs its patch:
 
 ```sh
 cd ../gauntlet-legends-recomp
 git -C lib/N64ModernRuntime apply ../../../n64recomp/rust/integration/runtime.patch
-CC=clang CXX=clang++ cmake -S . -B build-fast3d -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-    -DRECOMP_RUST_RUNTIME=ON -DRECOMP_RUST_FAST3D=ON
+CC=clang CXX=clang++ cmake -S . -B build-fast3d -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build-fast3d -j6
-RECOMP_RENDERER=fast3d ./build-fast3d/GauntletRecompiled ../gauntlet-legends/files/baserom.z64
+./build-fast3d/GauntletRecompiled ../gauntlet-legends/files/baserom.z64
 ```
+
+It has neither SDL nor RT64 nor mods:
+
+- `RECOMP_RUST_SHELL` puts `rust/recomp-shell` in the Rust library: the window and keyboard
+  (winit), gamepads (gilrs) and sound (cpal), which the game's `main.cpp` calls through
+  `recomp_shell.h`. `ultramodern::renderer::WindowHandle` is then a `RecompShellWindow*`.
+  `cargo run -p recomp-shell --example shell` shows what a gamepad does.
+- `RECOMP_MODS=OFF` (an option `runtime.patch` adds to librecomp, on by default) leaves out
+  loading mods, and with it N64Recomp's live recompiler.
 
 Gauntlet starts itself from its VI callback, so nothing waits for the first screen update.
 It emulates the TLB in `src/tlb.cpp`, which defines `osUnmapTLBAll`, so it sets

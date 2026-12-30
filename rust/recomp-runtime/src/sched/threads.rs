@@ -47,11 +47,11 @@ pub fn terminate_this_thread() -> ! {
 /// Any other panic aborts: it left the scheduler in an unknown state, and the C++ would have
 /// terminated on an exception it didn't expect.
 pub fn catch_terminated(f: impl FnOnce()) {
-    if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(f)) {
-        if !payload.is::<ThreadTerminated>() {
-            eprintln!("recomp-runtime: a game thread panicked; aborting");
-            std::process::abort();
-        }
+    if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(f))
+        && !payload.is::<ThreadTerminated>()
+    {
+        eprintln!("recomp-runtime: a game thread panicked; aborting");
+        std::process::abort();
     }
 }
 

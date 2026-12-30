@@ -13,6 +13,7 @@ use std::time::Duration;
 use recomp_abi::GuestMemory;
 use recomp_lockstep::clock::{Event, TICKS_PER_VI, VirtualTime, micros};
 use recomp_lockstep::config::Config;
+use recomp_lockstep::hash::combine;
 use recomp_lockstep::input::{Frame, Pad};
 use recomp_lockstep::session::{Outcome, Session};
 
@@ -45,16 +46,18 @@ struct State {
     tasks: u64,
     /// How many of those weren't drawn here (not game state).
     undrawn: u64,
-    /// The last frame begun, and the first to draw.
-    frame: u64,
-    draw_from: u64,
+    /// Whether the frame begun last is drawn.
+    draw: bool,
     /// The controllers for the current frame, once something has asked or frame 0 has begun.
     pads: Option<Frame>,
     session: Session,
 }
 
 pub struct Lockstep {
-    state: OnceLock<Option<Mutex<State>>>,
+    /// What the environment asks for, if it turns this on.
+    config: OnceLock<Option<Config>>,
+    /// Made when the game first needs it, by when the ROM is loaded.
+    state: OnceLock<Mutex<State>>,
     /// An event is running: what the runtime sends is posted rather than sent.
     in_event: AtomicBool,
     /// Signalled when the game has stopped for good, after the runtime began to exit.
@@ -62,6 +65,7 @@ pub struct Lockstep {
 }
 
 pub static LOCKSTEP: Lockstep = Lockstep {
+    config: OnceLock::new(),
     state: OnceLock::new(),
     in_event: AtomicBool::new(false),
     parked: Semaphore::new(),
@@ -85,42 +89,52 @@ fn local_pads() -> Frame {
     })
 }
 
-fn start() -> Option<Mutex<State>> {
-    let fail = |e: String| -> ! {
-        eprintln!("[lockstep] {e}");
-        // SAFETY: ends the process.
-        unsafe { _exit(1) }
-    };
-    let config = Config::from_env().unwrap_or_else(|e| fail(e));
-    if !config.enabled {
-        return None;
-    }
-    let draw_from = config.draw_from;
+/// Tells ROMs apart.
+fn rom_hash() -> u64 {
+    super::with_rom(|rom| {
+        let (chunks, rest) = rom.as_chunks::<8>();
+        let words = chunks.iter().map(|&chunk| u64::from_le_bytes(chunk));
+        combine(words.chain(rest.iter().map(|&b| b.into())))
+    })
+}
+
+fn fail(e: &str) -> ! {
+    eprintln!("[lockstep] {e}");
+    // SAFETY: ends the process.
+    unsafe { _exit(1) }
+}
+
+fn read_config() -> Option<Config> {
+    let config = Config::from_env().unwrap_or_else(|e| fail(&e));
+    config.enabled.then_some(config)
+}
+
+fn start(config: Config) -> Mutex<State> {
     #[cfg(feature = "fast3d")]
     recomp_render::leave_memory_alone();
     let speed = TIMERS.clock().speed_multiplier();
-    let session = Session::new(config, speed).unwrap_or_else(|e| fail(e.to_string()));
+    let session = Session::new(config, speed, rom_hash).unwrap_or_else(|e| fail(&e.to_string()));
     let mut time = VirtualTime::new();
     time.schedule_at(TICKS_PER_VI, Event::Vi(0));
     eprintln!("[lockstep] on: the game runs on a virtual clock");
-    Some(Mutex::new(State {
+    Mutex::new(State {
         time,
         tasks: 0,
         undrawn: 0,
-        frame: 0,
-        draw_from,
+        draw: session.draws(0),
         pads: None,
         session,
-    }))
+    })
 }
 
 impl Lockstep {
     fn state(&self) -> Option<&Mutex<State>> {
-        self.state.get_or_init(start).as_ref()
+        let config = self.config.get_or_init(read_config).as_ref()?;
+        Some(self.state.get_or_init(|| start(config.clone())))
     }
 
     pub fn is_on(&self) -> bool {
-        self.state().is_some()
+        self.config.get_or_init(read_config).is_some()
     }
 
     /// The state, for callers that only exist in lockstep mode.
@@ -181,7 +195,7 @@ impl Lockstep {
             let n = state.tasks;
             state.time.schedule(SP_TICKS, Event::Sp);
             state.time.schedule(DP_TICKS, Event::Dp(n));
-            if state.frame >= state.draw_from {
+            if state.draw {
                 drop(state);
                 TASKS.draw(copy);
             } else {
@@ -219,12 +233,17 @@ impl Lockstep {
 
     fn vi(&self, mem: &GuestMemory, n: u64) {
         let mut state = lock(self.on());
-        state.frame = n;
         state
             .time
             .schedule_at((n + 2) * TICKS_PER_VI, Event::Vi(n + 1));
-        match state.session.frame(n, mem, local_pads) {
+        let clock = combine(state.time.save());
+        match state
+            .session
+            .frame(n, mem, clock, local_pads, super::exited)
+        {
             Outcome::Play(pads) => state.pads = Some(pads),
+            // SAFETY: as below.
+            Outcome::Refused => unsafe { _exit(1) },
             Outcome::Stop => {
                 eprintln!("[lockstep] stopped at frame {n}");
                 // SAFETY: ends the process. Not `exit`: the graphics and window threads are
@@ -232,6 +251,7 @@ impl Lockstep {
                 unsafe { _exit(0) }
             }
         }
+        state.draw = state.session.draws(n);
         drop(state);
         EVENTS.game_vi(mem, n);
     }

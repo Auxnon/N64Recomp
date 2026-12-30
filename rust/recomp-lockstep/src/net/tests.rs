@@ -1,0 +1,548 @@
+//! Whole games played over a simulated network.
+
+use std::collections::BTreeMap;
+
+use super::*;
+
+const GAME: u64 = 0x6A;
+const FRAME_MS: f64 = 1000.0 / 60.0;
+
+#[derive(Clone, Copy)]
+struct Line {
+    /// One way, in ms, plus up to `jitter` more.
+    delay: u64,
+    jitter: u64,
+    /// In percent.
+    loss: u64,
+    twice: u64,
+}
+
+const LAN: Line = Line {
+    delay: 0,
+    jitter: 1,
+    loss: 0,
+    twice: 0,
+};
+
+struct Machine {
+    peer: Peer<usize>,
+    line: Line,
+    /// Its clock runs this much faster than real time, in parts per 1000.
+    drift: i64,
+    due: f64,
+    /// Every frame it has played.
+    played: Vec<Frame>,
+    /// What its controller held at each frame it began.
+    held: Vec<Pad>,
+    on: bool,
+    /// ms spent waiting for inputs past a frame's due time, once caught up.
+    waited: u64,
+    notices: Vec<Notice>,
+    corrupt_from: Option<u32>,
+}
+
+impl Peer<usize> {
+    fn start(&self) -> Option<u32> {
+        match &self.role {
+            Role::Guest(guest) => guest.start,
+            _ => None,
+        }
+    }
+}
+
+struct World {
+    now: u64,
+    rng: u64,
+    sequence: u64,
+    wire: BTreeMap<(u64, u64), (usize, usize, Vec<u8>)>,
+    machines: Vec<Machine>,
+    /// Machines whose packets are all lost, both ways.
+    cut_off: Vec<usize>,
+}
+
+impl World {
+    fn new(seed: u64) -> Self {
+        Self {
+            now: 1,
+            rng: seed | 1,
+            sequence: 0,
+            wire: BTreeMap::new(),
+            machines: Vec::new(),
+            cut_off: Vec::new(),
+        }
+    }
+
+    fn random(&mut self, below: u64) -> u64 {
+        self.rng ^= self.rng >> 12;
+        self.rng ^= self.rng << 25;
+        self.rng ^= self.rng >> 27;
+        (self.rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 16) % below
+    }
+
+    fn add(&mut self, peer: Peer<usize>, line: Line, drift: i64) -> usize {
+        self.machines.push(Machine {
+            peer,
+            line,
+            drift,
+            due: self.now as f64,
+            played: Vec::new(),
+            held: Vec::new(),
+            on: true,
+            waited: 0,
+            notices: Vec::new(),
+            corrupt_from: None,
+        });
+        let i = self.machines.len() - 1;
+        self.begin(i);
+        i
+    }
+
+    fn host(&mut self, line: Line) -> usize {
+        self.add(Peer::host(GAME, FRAME_MS, None), line, 0)
+    }
+
+    fn join(&mut self, line: Line, drift: i64) -> usize {
+        let nonce = self.random(u64::MAX);
+        let peer = Peer::join(GAME, 0, nonce, FRAME_MS, None);
+        self.add(peer, line, drift)
+    }
+
+    fn begin(&mut self, i: usize) {
+        // Held a few frames at a time, as buttons are.
+        let last = self.machines[i].held.last().copied().unwrap_or(Pad::IDLE);
+        let pad = if self.random(4) == 0 {
+            Pad {
+                buttons: self.random(0x1_0000) as u16,
+                stick_x: self.random(256) as u8 as i8,
+                ..Pad::IDLE
+            }
+        } else {
+            last
+        };
+        let m = &mut self.machines[i];
+        let n = m.played.len() as u32;
+        m.held.push(pad);
+        if n.is_multiple_of(HASH_EVERY) {
+            // Stands in for the game's memory: everything played so far.
+            let bytes = m.played.iter().flat_map(crate::input::frame_to_bytes);
+            let hash = crate::hash::combine(bytes.map(u64::from));
+            let corrupt = m.corrupt_from.is_some_and(|from| n >= from);
+            m.peer.hash(n, hash ^ u64::from(corrupt));
+        }
+        m.peer.begin(n, pad);
+        self.poll(i, true);
+    }
+
+    fn post(&mut self, from: usize, out: Vec<(usize, Vec<u8>)>) {
+        for (to, bytes) in out {
+            assert!(bytes.len() <= crate::net::wire::MAX_PACKET);
+            let (a, b) = (self.machines[from].line, self.machines[to].line);
+            if self.random(100) < a.loss + b.loss
+                || self.cut_off.contains(&from)
+                || self.cut_off.contains(&to)
+            {
+                continue;
+            }
+            let copies = 1 + u64::from(self.random(100) < a.twice + b.twice);
+            for _ in 0..copies {
+                let late = self.random(a.jitter + b.jitter + 1);
+                self.sequence += 1;
+                self.wire.insert(
+                    (self.now + a.delay + b.delay + late, self.sequence),
+                    (to, from, bytes.clone()),
+                );
+            }
+        }
+    }
+
+    fn poll(&mut self, i: usize, news: bool) {
+        let mut out = Vec::new();
+        self.machines[i].peer.poll(self.now, news, &mut out);
+        self.post(i, out);
+    }
+
+    /// One millisecond.
+    fn step(&mut self) {
+        self.now += 1;
+        while let Some(entry) = self.wire.first_entry()
+            && entry.key().0 <= self.now
+        {
+            let (to, from, bytes) = entry.remove();
+            if self.machines[to].on {
+                let mut out = Vec::new();
+                self.machines[to]
+                    .peer
+                    .receive(from, &bytes, self.now, &mut out);
+                self.post(to, out);
+            }
+        }
+        for i in 0..self.machines.len() {
+            if !self.machines[i].on {
+                continue;
+            }
+            if self.now.is_multiple_of(5) {
+                self.poll(i, false);
+            }
+            let notices = self.machines[i].peer.notices();
+            self.machines[i].notices.extend(notices);
+            // At most this many frames in a millisecond, hurrying.
+            for _ in 0..3 {
+                let now = self.now;
+                let m = &mut self.machines[i];
+                let hurrying = m.peer.hurrying(now);
+                if !hurrying && (now as f64) < m.due {
+                    break;
+                }
+                let n = m.played.len() as u32;
+                let Some(frame) = m.peer.inputs(n) else {
+                    m.waited += u64::from(!hurrying);
+                    break;
+                };
+                m.played.push(frame);
+                let frame_ms = FRAME_MS * (1.0 - m.drift as f64 / 1000.0);
+                m.due = if hurrying {
+                    now as f64
+                } else {
+                    // As the real pace does: keep near the host.
+                    let ahead = m.peer.ahead(now).unwrap_or(0.0);
+                    (m.due + frame_ms + (ahead * 0.1).clamp(-1.0, 1.0)).max(now as f64 - 100.0)
+                };
+                self.begin(i);
+            }
+        }
+    }
+
+    fn run(&mut self, ms: u64) {
+        for _ in 0..ms {
+            self.step();
+        }
+    }
+
+    /// Machines `a` and `b` played the same frames, as far as both got.
+    fn check_same(&self, a: usize, b: usize) {
+        let (a, b) = (&self.machines[a].played, &self.machines[b].played);
+        let n = a.len().min(b.len());
+        for i in 0..n {
+            assert_eq!(a[i], b[i], "frame {i}");
+        }
+    }
+
+    fn port(&self, i: usize) -> usize {
+        match &self.machines[i].peer.role {
+            Role::Host(_) => 0,
+            Role::Guest(g) => g.port,
+            Role::Alone { port } => *port,
+        }
+    }
+
+    fn start(&self, i: usize) -> Option<u32> {
+        self.machines[i].peer.start()
+    }
+
+    /// The presses machine `i` made from frame `from` on were played on its port, in order.
+    fn check_heard(&self, i: usize, from: usize) {
+        let m = &self.machines[i];
+        let port = self.port(i);
+        let dedup = |pads: Vec<Pad>| {
+            let mut pads = pads;
+            pads.dedup();
+            pads
+        };
+        // The delay moves, which can stretch a press or skip a short one: most must be there.
+        let held = dedup(m.held[from..m.held.len() - 60].to_vec());
+        let played = dedup(m.played[from..].iter().map(|f| f[port]).collect());
+        let mut at = 0;
+        let mut found = 0;
+        for pad in &held {
+            if let Some(k) = played[at..].iter().take(20).position(|p| p == pad) {
+                at += k + 1;
+                found += 1;
+            }
+        }
+        assert!(
+            found * 100 >= held.len() * 97,
+            "{found} of {} presses on port {port}",
+            held.len()
+        );
+    }
+}
+
+#[test]
+fn a_host_alone_just_plays() {
+    let mut w = World::new(1);
+    let host = w.host(LAN);
+    w.run(2000);
+    let m = &w.machines[host];
+    assert!((118..=122).contains(&m.played.len()), "{}", m.played.len());
+    assert_eq!(m.waited, 0);
+    assert_eq!(m.peer.delay(), 1);
+    assert!(m.played.iter().all(|f| f[1..] == [Pad::IDLE; 3]));
+    w.check_heard(host, 0);
+}
+
+#[test]
+fn four_machines_play_the_same_game_over_bad_lines() {
+    for seed in 1..=8 {
+        let mut w = World::new(seed);
+        let line = |delay, jitter, loss| Line {
+            delay,
+            jitter,
+            loss,
+            twice: 3,
+        };
+        w.host(line(5, 3, 1));
+        w.run(500);
+        w.join(line(20, 5, 2), 1);
+        w.run(seed * 137);
+        w.join(line(45, 20, 5), -1);
+        w.join(line(2, 1, 0), 0);
+        w.run(20_000);
+        for i in 0..4 {
+            w.check_same(0, i);
+            let m = &w.machines[i];
+            assert!(m.played.len() > 1100, "machine {i}: {}", m.played.len());
+            let from = w.start(i).unwrap_or(0) as usize;
+            w.check_heard(i, from + 10);
+        }
+        let mut ports: Vec<_> = (0..4).map(|i| w.port(i)).collect();
+        ports.sort_unstable();
+        assert_eq!(ports, [0, 1, 2, 3]);
+        assert!(w.machines.iter().all(|m| m.peer.differs().is_none()));
+    }
+}
+
+#[test]
+fn a_steady_line_is_smooth_and_its_delay_is_what_the_trip_needs() {
+    for (one_way, delay) in [(0, 1..=2), (15, 2..=3), (50, 4..=5), (100, 7..=8)] {
+        let mut w = World::new(3);
+        w.host(LAN);
+        let line = Line {
+            delay: one_way,
+            jitter: 1,
+            ..LAN
+        };
+        // 0.1% off is far worse than real clocks.
+        let guest = w.join(line, 1);
+        w.run(6_000);
+        w.machines.iter_mut().for_each(|m| m.waited = 0);
+        w.run(20_000);
+        for m in &w.machines {
+            assert!(
+                delay.contains(&m.peer.delay()),
+                "{one_way} ms: {}",
+                m.peer.delay()
+            );
+            assert!(m.waited < 40, "{one_way} ms: waited {}", m.waited);
+        }
+        let ahead = w.machines[guest].peer.ahead(w.now).unwrap();
+        assert!(ahead.abs() < 1.5, "{one_way} ms: ahead by {ahead}");
+        w.check_same(0, guest);
+    }
+}
+
+#[test]
+fn joining_late_replays_the_game_so_far_without_stopping_it() {
+    let mut w = World::new(5);
+    w.host(LAN);
+    w.run(120_000);
+    let before = w.machines[0].waited;
+    let line = Line {
+        delay: 25,
+        jitter: 5,
+        loss: 2,
+        twice: 0,
+    };
+    let guest = w.join(line, 0);
+    w.run(10_000);
+    let start = w.start(guest).expect("caught up in 10 s") as usize;
+    assert!(start > 7200);
+    w.run(5_000);
+    assert!(
+        w.machines[0].waited - before < 200,
+        "waited {}",
+        w.machines[0].waited - before
+    );
+    w.check_same(0, guest);
+    w.check_heard(guest, start + 10);
+    assert!(
+        w.machines[0].played[7200..start]
+            .iter()
+            .all(|f| f[1] == Pad::IDLE)
+    );
+}
+
+#[test]
+fn a_lost_player_leaves_an_idle_port_and_can_come_back() {
+    let mut w = World::new(7);
+    w.host(LAN);
+    let lost = w.join(LAN, 0);
+    let stays = w.join(LAN, 0);
+    w.run(5_000);
+    let port = w.port(lost);
+    w.cut_off.push(lost);
+    // Everyone waits for it, for a while.
+    w.run(3_000);
+    let stuck = w.machines[0].played.len();
+    w.run(1_000);
+    assert_eq!(w.machines[0].played.len(), stuck);
+    w.run(4_000);
+    assert!(w.machines[0].played.len() > stuck + 60);
+    assert!(w.machines[0].notices.contains(&Notice::Left { port }));
+    assert!(w.machines[lost].notices.contains(&Notice::HostLost));
+    // The lost machine plays on by itself.
+    assert!(w.machines[lost].played.len() > stuck + 60);
+    w.machines[lost].on = false;
+    w.check_same(0, stays);
+
+    let again = w.join(LAN, 0);
+    w.run(5_000);
+    assert_eq!(w.port(again), port);
+    w.check_same(0, stays);
+    w.check_same(0, again);
+    let start = w.start(again).unwrap() as usize;
+    w.check_heard(again, start + 10);
+}
+
+#[test]
+fn leaving_is_noticed_at_once() {
+    let mut w = World::new(9);
+    w.host(LAN);
+    let guest = w.join(LAN, 0);
+    w.run(4_000);
+    let mut out = Vec::new();
+    w.machines[guest].peer.leave(&mut out);
+    w.machines[guest].on = false;
+    w.post(guest, out);
+    w.machines[0].waited = 0;
+    w.run(1_000);
+    assert!(w.machines[0].notices.contains(&Notice::Left { port: 1 }));
+    assert!(w.machines[0].waited < 30);
+
+    let guest = w.join(LAN, 0);
+    w.run(4_000);
+    let mut out = Vec::new();
+    w.machines[0].peer.leave(&mut out);
+    w.machines[0].on = false;
+    w.post(0, out);
+    w.run(1_000);
+    assert!(w.machines[guest].notices.contains(&Notice::HostLost));
+    assert!(w.machines[guest].waited < 100);
+}
+
+#[test]
+fn a_fifth_player_and_another_game_are_refused() {
+    let mut w = World::new(11);
+    w.host(LAN);
+    for _ in 0..3 {
+        w.join(LAN, 0);
+    }
+    w.run(3_000);
+    let fifth = w.join(LAN, 0);
+    let other = Peer::join(GAME + 1, 0, 99, FRAME_MS, None);
+    let other = w.add(other, LAN, 0);
+    w.run(1_000);
+    let refused = |i: usize| w.machines[i].notices.first().cloned();
+    assert_eq!(refused(fifth), Some(Notice::Refused(Refusal::Full)));
+    assert_eq!(refused(other), Some(Notice::Refused(Refusal::Different)));
+    assert!(w.machines[0].played.len() > 200);
+}
+
+#[test]
+fn a_client_with_no_hash_yet_is_not_different() {
+    let mut host = Peer::host(GAME, FRAME_MS, None);
+    let mut guest = Peer::join(GAME, 0, 5, FRAME_MS, None);
+    host.hash(0, 1234);
+    host.begin(0, Pad::IDLE);
+    for now in 1..500 {
+        let mut out = Vec::new();
+        guest.poll(now, false, &mut out);
+        host.poll(now, false, &mut out);
+        while let Some((to, bytes)) = out.pop() {
+            let (peer, from) = if to == 0 {
+                (&mut host, 1)
+            } else {
+                (&mut guest, 0)
+            };
+            peer.receive(from, &bytes, now, &mut out);
+        }
+    }
+    assert!(guest.start().is_some());
+    assert_eq!(guest.differs(), None);
+}
+
+#[test]
+fn different_memory_is_reported_on_both_sides() {
+    let mut w = World::new(13);
+    w.host(LAN);
+    let good = w.join(LAN, 0);
+    let bad = w.join(LAN, 0);
+    w.machines[bad].corrupt_from = Some(150);
+    w.run(8_000);
+    let port = w.port(bad);
+    let differs = Notice::Differs { port, frame: 180 };
+    assert!(w.machines[0].notices.contains(&differs));
+    assert!(w.machines[bad].notices.contains(&differs));
+    assert!(w.machines[bad].peer.differs().unwrap() >= 180);
+    assert_eq!(w.machines[good].peer.differs(), None);
+}
+
+/// Forged messages change nothing; and damaged ones from a player in the game, which can say
+/// anything, break nothing.
+#[test]
+fn noise_and_forgeries_do_no_harm() {
+    for damaged in [false, true] {
+        let mut w = World::new(15);
+        w.host(LAN);
+        let guest = w.join(LAN, 0);
+        w.run(3_000);
+        for _ in 0..6_000 {
+            w.step();
+            let Some((to, from, mut bytes)) = w.wire.values().next().cloned() else {
+                continue;
+            };
+            let from = if damaged {
+                let at = w.random(bytes.len() as u64) as usize;
+                bytes[at] ^= 1 << w.random(8);
+                from
+            } else {
+                7
+            };
+            let mut out = Vec::new();
+            let now = w.now;
+            w.machines[to].peer.receive(from, &bytes, now, &mut out);
+        }
+        if !damaged {
+            w.check_same(0, guest);
+            assert!(w.machines[0].played.len() > 500);
+            assert_eq!(w.machines[0].notices.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn streams_are_cut_and_pasted_whole() {
+    let pads: Stream = (0..1000u16)
+        .map(|i| Pad {
+            buttons: i / 300,
+            ..Pad::IDLE
+        })
+        .collect();
+    let mut copy = Stream::new();
+    let mut packets = 0;
+    while copy.len() < pads.len() {
+        let piece = cut(&pads, copy.len() as u32, 2 * RUN_BYTES);
+        assert!(piece.runs.len() <= 2);
+        assert!(paste(&mut copy, &piece, usize::MAX));
+        assert!(!paste(&mut copy, &piece, usize::MAX), "nothing new twice");
+        packets += 1;
+    }
+    assert_eq!(copy, pads);
+    // Runs end at 255 frames: seven of them, two at a time.
+    assert_eq!(packets, 4);
+    // A gap isn't pasted over, and an overlap only adds what is new.
+    let mut short = pads[..10].to_vec();
+    assert!(!paste(&mut short, &cut(&pads, 11, 100), usize::MAX));
+    assert!(paste(&mut short, &cut(&pads, 5, 100), 20));
+    assert_eq!(short, pads[..20]);
+    assert_eq!(cut(&pads, 5000, 100).runs, []);
+}

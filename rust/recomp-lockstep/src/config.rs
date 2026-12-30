@@ -8,9 +8,17 @@
 //! - `RECOMP_HASH_LOG=<file>`: write a hash of RDRAM every `RECOMP_HASH_EVERY` frames
 //!   (default 1), and with `RECOMP_HASH_PAGES=1` one for each page that changed.
 //!
+//! - `RECOMP_NET_HOST=<UDP port>` (or 1 for the usual port) or `RECOMP_NET_JOIN=<address>`:
+//!   play over the network ([`crate::net`]). The files and presses above then only stand in
+//!   for this machine's own controller, except that a recording has everyone's inputs.
+//!
 //! And in that mode:
 //!
 //! - `RECOMP_STOP_FRAME=<n>`: exit at frame `n`.
+//! - `RECOMP_INPUT_PORT=<1-4>`: in a network game, which of this machine's controllers to play
+//!   with (by default the first one connected).
+//! - `RECOMP_NET_DELAY=<frames>`: a set input delay, instead of one chosen by the line's speed.
+//! - `RECOMP_NET_LAG=<ms>[,<jitter ms>[,<loss %>]]`: make the line worse, for testing.
 //! - `RECOMP_UNTHROTTLED=1`: run as fast as it can rather than 60 frames a second.
 //! - `RECOMP_DRAW_FROM=<frame>`: don't draw before that frame, or at all with `never`. The game
 //!   mustn't notice.
@@ -18,7 +26,8 @@
 
 use std::path::PathBuf;
 
-use crate::input::Script;
+use crate::input::{PORTS, Script};
+use crate::net::link::{DEFAULT_PORT, Lag, NetConfig, Role};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
@@ -36,6 +45,9 @@ pub struct Config {
     /// The first frame to draw.
     pub draw_from: u64,
     pub dumps: Vec<(u64, PathBuf)>,
+    pub net: Option<NetConfig>,
+    /// From 0.
+    pub input_port: Option<usize>,
 }
 
 impl Config {
@@ -76,6 +88,32 @@ impl Config {
                 Ok::<_, String>((number("RECOMP_RDRAM_DUMP", frame)?, PathBuf::from(file)))
             })
             .collect::<Result<_, _>>()?;
+        let role = match (var("RECOMP_NET_HOST"), var("RECOMP_NET_JOIN")) {
+            (None, None) => None,
+            (Some(_), Some(_)) => return Err("can't both host and join".into()),
+            (None, Some(address)) => Some(Role::Join(address.trim().to_string())),
+            (Some(port), None) => Some(Role::Host(match number("RECOMP_NET_HOST", &port)? {
+                1 => DEFAULT_PORT,
+                port => u16::try_from(port).map_err(|_| "RECOMP_NET_HOST: no such port")?,
+            })),
+        };
+        let lag = var("RECOMP_NET_LAG")
+            .map(|value| {
+                let mut parts = value.split(',').map(|v| number("RECOMP_NET_LAG", v));
+                let mut next = || parts.next().unwrap_or(Ok(0));
+                Ok::<_, String>(Lag {
+                    ms: next()?,
+                    jitter: next()?,
+                    loss: next()?,
+                })
+            })
+            .transpose()?;
+        let delay = optional("RECOMP_NET_DELAY")?.map(|d| d.min(60) as u32);
+        let input_port = match optional("RECOMP_INPUT_PORT")? {
+            None => None,
+            Some(port) if (1..=PORTS as u64).contains(&port) => Some(port as usize - 1),
+            Some(port) => return Err(format!("RECOMP_INPUT_PORT: no port {port}")),
+        };
         let script = var("RECOMP_INPUT_SCRIPT");
         let mut config = Self {
             enabled: flag("RECOMP_LOCKSTEP"),
@@ -94,11 +132,14 @@ impl Config {
                 None => 0,
             },
             dumps,
+            net: role.map(|role| NetConfig { role, delay, lag }),
+            input_port,
         };
         config.enabled |= config.record.is_some()
             || config.replay.is_some()
             || script.is_some()
             || config.monkey.is_some()
+            || config.net.is_some()
             || config.hash_log.is_some();
         Ok(config)
     }
@@ -133,6 +174,8 @@ mod tests {
             [("RECOMP_INPUT_SCRIPT", "1:A")],
             [("RECOMP_INPUT_MONKEY", "7")],
             [("RECOMP_HASH_LOG", "a")],
+            [("RECOMP_NET_HOST", "1")],
+            [("RECOMP_NET_JOIN", "there")],
         ] {
             assert!(config(&vars).unwrap().enabled, "{vars:?}");
         }
@@ -151,7 +194,24 @@ mod tests {
         assert_eq!(c.hash_every, 1);
         assert_eq!(c.stop_frame, Some(900));
         assert_eq!(c.dumps, [(5, "x".into()), (6, "y".into())]);
+        let net = |vars| config(vars).map(|c| c.net);
+        assert_eq!(
+            net(&[("RECOMP_NET_HOST", "1"), ("RECOMP_NET_LAG", "20,5")]),
+            Ok(Some(NetConfig {
+                role: Role::Host(DEFAULT_PORT),
+                delay: None,
+                lag: Some(Lag {
+                    ms: 20,
+                    jitter: 5,
+                    loss: 0
+                }),
+            }))
+        );
+        assert!(net(&[("RECOMP_NET_HOST", "1"), ("RECOMP_NET_JOIN", "x")]).is_err());
         for bad in [
+            ("RECOMP_NET_HOST", "70000"),
+            ("RECOMP_NET_LAG", "fast"),
+            ("RECOMP_INPUT_PORT", "5"),
             ("RECOMP_STOP_FRAME", "soon"),
             ("RECOMP_INPUT_MONKEY", "x"),
             ("RECOMP_INPUT_SCRIPT", "A"),

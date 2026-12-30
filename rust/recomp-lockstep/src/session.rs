@@ -14,6 +14,8 @@ use recomp_abi::{GuestMemory, RDRAM_BASE};
 use crate::config::Config;
 use crate::hash;
 use crate::input::{Frame, Monkey, PORTS, Pad, Recorder, read_recording};
+use crate::net::link::Link;
+use crate::net::peer::{HASH_EVERY, VERSION};
 
 /// The most a frame may be late before the schedule starts again from now, rather than
 /// running the missed frames quickly to catch up.
@@ -27,6 +29,18 @@ struct Pace {
 }
 
 impl Pace {
+    /// Moves the schedule later (or earlier) by a part of a frame.
+    fn shift(&mut self, frames: f64) {
+        if let Some((start, _)) = &mut self.from {
+            let by = Duration::from_secs_f64(frames.abs() / self.per_second as f64);
+            *start = if frames < 0.0 {
+                start.checked_sub(by).unwrap_or(*start)
+            } else {
+                *start + by
+            };
+        }
+    }
+
     fn wait(&mut self, n: u64) {
         let now = Instant::now();
         let &mut (start, first) = self.from.get_or_insert((now, n));
@@ -77,6 +91,8 @@ pub enum Outcome {
     Play(Frame),
     /// The run is over; every file is written.
     Stop,
+    /// The host won't have us.
+    Refused,
 }
 
 pub struct Session {
@@ -88,11 +104,15 @@ pub struct Session {
     hashes: Option<HashLog>,
     /// The ports with a controller before frame 0.
     connected: Option<[bool; PORTS]>,
+    link: Option<Link>,
+    hurrying: bool,
 }
 
 impl Session {
-    /// `speed` multiplies the frame rate (`RECOMP_SPEED`).
-    pub fn new(config: Config, speed: u32) -> io::Result<Self> {
+    /// `speed` multiplies the frame rate (`RECOMP_SPEED`). `game` tells apart games that can't
+    /// be played together (a hash of the ROM, say).
+    pub fn new(config: Config, speed: u32, game: impl FnOnce() -> u64) -> io::Result<Self> {
+        let per_second = 60 * u64::from(speed.max(1));
         let at = |path: &Path, e: io::Error| {
             io::Error::new(e.kind(), format!("{}: {e}", path.display()))
         };
@@ -114,16 +134,25 @@ impl Session {
                 pages: config.hash_pages.then(Vec::new),
             }),
         };
+        let link = match &config.net {
+            None => None,
+            Some(net) => {
+                let game = hash::combine([VERSION, game()]);
+                Some(Link::new(net, game, 1000.0 / per_second as f64)?)
+            }
+        };
         Ok(Self {
             pace: (!config.unthrottled).then_some(Pace {
                 from: None,
-                per_second: 60 * u64::from(speed.max(1)),
+                per_second,
             }),
             monkey: config.monkey.map(|(seed, from)| Monkey::new(seed, from)),
             replay,
             recorder,
             hashes,
             connected: None,
+            link,
+            hurrying: false,
             config,
         })
     }
@@ -131,6 +160,10 @@ impl Session {
     /// The controllers the game finds when it starts, before frame 0: the connected ones, with
     /// nothing pressed. Frame 0 has the same ones connected.
     pub fn first_pads(&mut self, local: impl FnOnce() -> Frame) -> Frame {
+        if self.link.is_some() {
+            // Who plays isn't known yet, and can change: everyone has a controller.
+            return [Pad::IDLE; PORTS];
+        }
         let first = self.replay.first();
         let connected = *self.connected.get_or_insert_with(|| {
             first
@@ -141,8 +174,21 @@ impl Session {
         connected.map(|connected| if connected { Pad::IDLE } else { Pad::default() })
     }
 
-    /// Frame `n`'s boundary. `local` reads this machine's controllers.
-    pub fn frame(&mut self, n: u64, mem: &GuestMemory, local: impl FnOnce() -> Frame) -> Outcome {
+    /// Whether to draw frame `n`: not before the first frame asked for, nor while catching up.
+    pub fn draws(&self, n: u64) -> bool {
+        n >= self.config.draw_from && !self.hurrying
+    }
+
+    /// Frame `n`'s boundary. `clock` hashes the game's state outside its memory, `local` reads
+    /// this machine's controllers, and `exiting` ends a wait for other players.
+    pub fn frame(
+        &mut self,
+        n: u64,
+        mem: &GuestMemory,
+        clock: u64,
+        local: impl FnOnce() -> Frame,
+        exiting: impl Fn() -> bool,
+    ) -> Outcome {
         if let Some(log) = &mut self.hashes
             && let Err(e) = log.write(n, mem)
         {
@@ -160,8 +206,23 @@ impl Session {
             self.finish();
             return Outcome::Stop;
         }
+        if let Some(link) = &self.link {
+            if n.is_multiple_of(HASH_EVERY.into()) {
+                let pages = hash::pages(mem, hash::RDRAM_BYTES);
+                link.hash(n as u32, hash::combine(pages.into_iter().chain([clock])));
+            }
+            self.hurrying = link.hurrying();
+            if let (Some(pace), Some(ahead)) = (&mut self.pace, link.ahead()) {
+                // Keep to the host's time, too gently to notice.
+                pace.shift((ahead * 0.1).clamp(-0.06, 0.06));
+            }
+        }
         if let Some(pace) = &mut self.pace {
-            pace.wait(n);
+            if self.hurrying {
+                pace.from = None;
+            } else {
+                pace.wait(n);
+            }
         }
 
         let replayed = usize::try_from(n).ok().and_then(|n| self.replay.get(n));
@@ -189,6 +250,22 @@ impl Session {
                 frame
             }
         };
+        let frame = match &self.link {
+            None => frame,
+            Some(link) => {
+                let connected = || frame.iter().position(|pad| pad.connected);
+                let port = self.config.input_port.or_else(connected).unwrap_or(0);
+                match link.frame(n as u32, frame[port], exiting) {
+                    Some(frame) => frame,
+                    None if link.refused() => {
+                        self.finish();
+                        return Outcome::Refused;
+                    }
+                    // Exiting: the game stops at its next call.
+                    None => [Pad::IDLE; PORTS],
+                }
+            }
+        };
         if let Some(recorder) = &mut self.recorder
             && let Err(e) = recorder.push(&frame)
         {
@@ -198,10 +275,11 @@ impl Session {
         Outcome::Play(frame)
     }
 
-    /// Writes out and closes the session's files.
+    /// Writes out and closes the session's files, and says goodbye to the other players.
     pub fn finish(&mut self) {
         self.recorder = None;
         self.hashes = None;
+        self.link = None;
     }
 }
 
@@ -233,14 +311,14 @@ mod tests {
     /// Runs `frames` frames of a stand-in game that adds its first controller's buttons up.
     fn run(config: Config, frames: u64, local: u16) -> u32 {
         let mem = memory();
-        let mut session = Session::new(config, 1).unwrap();
+        let mut session = Session::new(config, 1, || 0).unwrap();
         for n in 0..frames {
             let live = [Pad {
                 buttons: local,
                 ..Pad::IDLE
             }; PORTS];
-            match session.frame(n, &mem, || live) {
-                Outcome::Stop => break,
+            match session.frame(n, &mem, 0, || live, || false) {
+                Outcome::Stop | Outcome::Refused => break,
                 Outcome::Play(frame) => {
                     let sum = mem.read_u32(RDRAM_BASE).wrapping_mul(3);
                     mem.write_u32(RDRAM_BASE, sum.wrapping_add(frame[0].buttons.into()));
@@ -303,21 +381,27 @@ mod tests {
             record: Some(path.clone()),
             ..Config::default()
         };
-        let mut session = Session::new(config, 1).unwrap();
+        let mut session = Session::new(config, 1, || 0).unwrap();
         assert_eq!(session.first_pads(|| two), two);
         // Plugged in between: seen from frame 1.
         assert_eq!(session.first_pads(|| unreachable!()), two);
         let all = [Pad::IDLE; PORTS];
         let mem = memory();
-        assert_eq!(session.frame(0, &mem, || all), Outcome::Play(two));
-        assert_eq!(session.frame(1, &mem, || all), Outcome::Play(all));
+        assert_eq!(
+            session.frame(0, &mem, 0, || all, || false),
+            Outcome::Play(two)
+        );
+        assert_eq!(
+            session.frame(1, &mem, 0, || all, || false),
+            Outcome::Play(all)
+        );
         session.finish();
         let config = Config {
             unthrottled: true,
             replay: Some(path.clone()),
             ..Config::default()
         };
-        let mut session = Session::new(config, 1).unwrap();
+        let mut session = Session::new(config, 1, || 0).unwrap();
         assert_eq!(session.first_pads(|| all), two);
         std::fs::remove_file(path).unwrap();
     }
@@ -332,8 +416,8 @@ mod tests {
             dumps: vec![(0, path.clone())],
             ..Config::default()
         };
-        let mut session = Session::new(config, 1).unwrap();
-        session.frame(0, &mem, Frame::default);
+        let mut session = Session::new(config, 1, || 0).unwrap();
+        session.frame(0, &mem, 0, Frame::default, || false);
         let bytes = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!((bytes.len(), bytes[5]), (mem.len_bytes(), 0xAB));

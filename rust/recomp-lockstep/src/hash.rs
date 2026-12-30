@@ -4,7 +4,9 @@
 //! compare pages to find out where. Fast rather than cryptographic: 8 MB takes about a
 //! millisecond, and nobody is trying to fool it.
 
-use recomp_abi::{GuestMemory, RDRAM_BASE};
+use std::sync::atomic::Ordering;
+
+use recomp_abi::GuestMemory;
 
 pub const PAGE_BYTES: usize = 4096;
 /// The N64's RDRAM with an Expansion Pak: what the game can reach.
@@ -42,16 +44,17 @@ pub fn combine(values: impl IntoIterator<Item = u64>) -> u64 {
 
 /// The hash of each page of the first `bytes` of guest memory.
 pub fn pages(mem: &GuestMemory, bytes: usize) -> Vec<u64> {
-    let bytes = bytes.min(mem.len_bytes());
-    (0..bytes)
-        .step_by(PAGE_BYTES)
+    let words = mem.rdram();
+    let (pages, _) = words[..words.len().min(bytes / 4)].as_chunks::<{ PAGE_BYTES / 4 }>();
+    pages
+        .iter()
         .map(|page| {
             let mut lanes = K;
-            let mut at = RDRAM_BASE + page as u64;
-            for _ in 0..PAGE_BYTES / 32 {
-                for (lane, k) in lanes.iter_mut().zip(K) {
-                    *lane = mix(*lane, mem.read_u64(at), k);
-                    at += 8;
+            for chunk in page.as_chunks::<8>().0 {
+                for (i, (lane, k)) in lanes.iter_mut().zip(K).enumerate() {
+                    let [low, high] =
+                        [2 * i, 2 * i + 1].map(|i| u64::from(chunk[i].load(Ordering::Relaxed)));
+                    *lane = mix(*lane, high << 32 | low, k);
                 }
             }
             finish(lanes)
@@ -62,6 +65,8 @@ pub fn pages(mem: &GuestMemory, bytes: usize) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicU32;
+
+    use recomp_abi::RDRAM_BASE;
 
     use super::*;
 

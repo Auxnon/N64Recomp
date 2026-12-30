@@ -134,6 +134,14 @@ impl<'m> GuestMemory<'m> {
             .is_some_and(|end| end <= self.len_bytes() as u64)
     }
 
+    /// RDRAM proper as words, in the runtime's native-endian layout: for reading a lot of it
+    /// quickly.
+    #[allow(unsafe_code)]
+    pub fn rdram(&self) -> &'m [AtomicU32] {
+        // SAFETY: the constructor vouched for this many words, always mapped, for `'m`.
+        unsafe { std::slice::from_raw_parts(self.base.as_ptr(), self.rdram_words) }
+    }
+
     #[track_caller]
     #[allow(unsafe_code)]
     fn word(&self, offset: u64) -> &AtomicU32 {

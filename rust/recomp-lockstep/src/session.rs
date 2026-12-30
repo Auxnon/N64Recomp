@@ -13,7 +13,7 @@ use recomp_abi::{GuestMemory, RDRAM_BASE};
 
 use crate::config::Config;
 use crate::hash;
-use crate::input::{Frame, Monkey, Recorder, read_recording};
+use crate::input::{Frame, Monkey, PORTS, Pad, Recorder, read_recording};
 
 /// The most a frame may be late before the schedule starts again from now, rather than
 /// running the missed frames quickly to catch up.
@@ -86,6 +86,8 @@ pub struct Session {
     recorder: Option<Recorder>,
     monkey: Option<Monkey>,
     hashes: Option<HashLog>,
+    /// The ports with a controller before frame 0.
+    connected: Option<[bool; PORTS]>,
 }
 
 impl Session {
@@ -121,8 +123,22 @@ impl Session {
             replay,
             recorder,
             hashes,
+            connected: None,
             config,
         })
+    }
+
+    /// The controllers the game finds when it starts, before frame 0: the connected ones, with
+    /// nothing pressed. Frame 0 has the same ones connected.
+    pub fn first_pads(&mut self, local: impl FnOnce() -> Frame) -> Frame {
+        let first = self.replay.first();
+        let connected = *self.connected.get_or_insert_with(|| {
+            first
+                .copied()
+                .unwrap_or_else(local)
+                .map(|pad| pad.connected)
+        });
+        connected.map(|connected| if connected { Pad::IDLE } else { Pad::default() })
     }
 
     /// Frame `n`'s boundary. `local` reads this machine's controllers.
@@ -156,6 +172,16 @@ impl Session {
                     eprintln!("[lockstep] the recording ended at frame {n}");
                 }
                 let mut frame = local();
+                if let (0, Some(connected)) = (n, self.connected) {
+                    for (pad, connected) in frame.iter_mut().zip(connected) {
+                        if pad.connected != connected {
+                            *pad = Pad {
+                                connected,
+                                ..Pad::default()
+                            };
+                        }
+                    }
+                }
                 if let Some(monkey) = &mut self.monkey {
                     monkey.apply(n, &mut frame);
                 }
@@ -194,7 +220,7 @@ mod tests {
     use std::sync::atomic::AtomicU32;
 
     use super::*;
-    use crate::input::{PORTS, Pad, Script};
+    use crate::input::Script;
 
     fn scratch(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("recomp-session-{}-{name}", std::process::id()))
@@ -266,6 +292,34 @@ mod tests {
         for p in [inputs, first, second] {
             std::fs::remove_file(p).unwrap();
         }
+    }
+
+    #[test]
+    fn the_first_controllers_are_the_recording_s_and_frame_0_keeps_them() {
+        let path = scratch("first");
+        let two = [Pad::IDLE, Pad::IDLE, Pad::default(), Pad::default()];
+        let config = Config {
+            unthrottled: true,
+            record: Some(path.clone()),
+            ..Config::default()
+        };
+        let mut session = Session::new(config, 1).unwrap();
+        assert_eq!(session.first_pads(|| two), two);
+        // Plugged in between: seen from frame 1.
+        assert_eq!(session.first_pads(|| unreachable!()), two);
+        let all = [Pad::IDLE; PORTS];
+        let mem = memory();
+        assert_eq!(session.frame(0, &mem, || all), Outcome::Play(two));
+        assert_eq!(session.frame(1, &mem, || all), Outcome::Play(all));
+        session.finish();
+        let config = Config {
+            unthrottled: true,
+            replay: Some(path.clone()),
+            ..Config::default()
+        };
+        let mut session = Session::new(config, 1).unwrap();
+        assert_eq!(session.first_pads(|| all), two);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

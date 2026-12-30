@@ -43,8 +43,13 @@ struct State {
     time: VirtualTime,
     /// Graphics tasks submitted.
     tasks: u64,
-    /// The controllers for the current frame.
-    pads: Frame,
+    /// How many of those weren't drawn here (not game state).
+    undrawn: u64,
+    /// The last frame begun, and the first to draw.
+    frame: u64,
+    draw_from: u64,
+    /// The controllers for the current frame, once something has asked or frame 0 has begun.
+    pads: Option<Frame>,
     session: Session,
 }
 
@@ -90,6 +95,9 @@ fn start() -> Option<Mutex<State>> {
     if !config.enabled {
         return None;
     }
+    let draw_from = config.draw_from;
+    #[cfg(feature = "fast3d")]
+    recomp_render::leave_memory_alone();
     let speed = TIMERS.clock().speed_multiplier();
     let session = Session::new(config, speed).unwrap_or_else(|e| fail(e.to_string()));
     let mut time = VirtualTime::new();
@@ -98,7 +106,10 @@ fn start() -> Option<Mutex<State>> {
     Some(Mutex::new(State {
         time,
         tasks: 0,
-        pads: Frame::default(),
+        undrawn: 0,
+        frame: 0,
+        draw_from,
+        pads: None,
         session,
     }))
 }
@@ -133,7 +144,10 @@ impl Lockstep {
 
     /// This frame's controllers.
     pub fn pads(&self) -> Option<Frame> {
-        self.state().map(|state| lock(state).pads)
+        self.state().map(|state| {
+            let State { pads, session, .. } = &mut *lock(state);
+            *pads.get_or_insert_with(|| session.first_pads(local_pads))
+        })
     }
 
     /// `osSetTimer`; false when not in lockstep mode.
@@ -167,8 +181,12 @@ impl Lockstep {
             let n = state.tasks;
             state.time.schedule(SP_TICKS, Event::Sp);
             state.time.schedule(DP_TICKS, Event::Dp(n));
-            drop(state);
-            TASKS.draw(copy);
+            if state.frame >= state.draw_from {
+                drop(state);
+                TASKS.draw(copy);
+            } else {
+                state.undrawn += 1;
+            }
         } else {
             // Its output is only seen once it's done, but its inputs are the game's to change
             // after that, so it runs now.
@@ -185,7 +203,8 @@ impl Lockstep {
             Event::Sp => EVENTS.sp_complete(mem),
             Event::Dp(n) => {
                 // The game may reuse the task's memory from here on.
-                TASKS.wait_drawn(n);
+                let undrawn = lock(self.on()).undrawn;
+                TASKS.wait_drawn(n.saturating_sub(undrawn));
                 EVENTS.dp_complete(mem);
             }
             Event::Timer(t) => {
@@ -200,11 +219,12 @@ impl Lockstep {
 
     fn vi(&self, mem: &GuestMemory, n: u64) {
         let mut state = lock(self.on());
+        state.frame = n;
         state
             .time
             .schedule_at((n + 2) * TICKS_PER_VI, Event::Vi(n + 1));
         match state.session.frame(n, mem, local_pads) {
-            Outcome::Play(pads) => state.pads = pads,
+            Outcome::Play(pads) => state.pads = Some(pads),
             Outcome::Stop => {
                 eprintln!("[lockstep] stopped at frame {n}");
                 // SAFETY: ends the process. Not `exit`: the graphics and window threads are

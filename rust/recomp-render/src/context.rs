@@ -12,6 +12,7 @@ use recomp_abi::GuestMemory;
 use crate::diag::DiagLog;
 use crate::dump::FrameDump;
 use crate::rdram::RecompRdram;
+use crate::shadow::Shadow;
 use crate::vi::ViRegs;
 
 /// How often (in presented frames) to print the diagnostic counts.
@@ -47,11 +48,15 @@ pub struct RecompHardware<'m> {
     /// How long a display list that branches to itself is waited on (zero: not at all); see
     /// `RecompRdram::streaming`.
     pub stream_wait: Duration,
+    /// Where drawn images go instead of memory, if anywhere.
+    pub shadow: Option<&'m Shadow>,
 }
 
 impl Hardware for RecompHardware<'_> {
     fn rdram(&self) -> impl Rdram + '_ {
-        RecompRdram::new(self.mem).streaming(self.stream_wait)
+        RecompRdram::new(self.mem)
+            .streaming(self.stream_wait)
+            .shadowed(self.shadow)
     }
 
     fn vi(&self) -> Option<ViRegisters> {
@@ -141,6 +146,7 @@ pub struct Fast3dContext {
     size: (u32, u32),
     frames: u64,
     dump: Option<FrameDump>,
+    shadow: Shadow,
 }
 
 impl Fast3dContext {
@@ -210,6 +216,7 @@ impl Fast3dContext {
             size: (width, height),
             frames: 0,
             dump: FrameDump::from_env(),
+            shadow: Shadow::new(mem.len_bytes()),
         })
     }
 
@@ -220,10 +227,12 @@ impl Fast3dContext {
             }
             return;
         };
+        let shadow = crate::memory_is_the_games().then_some(&self.shadow);
         let hardware = RecompHardware {
             mem: self.mem,
             vi: None,
             stream_wait: STREAM_WAIT,
+            shadow,
         };
         let summary = self.renderer.process_dl(
             &hardware,
@@ -248,10 +257,12 @@ impl Fast3dContext {
             self.renderer.resize(width, height);
             self.size = (width, height);
         }
+        let shadow = crate::memory_is_the_games().then_some(&self.shadow);
         let hardware = RecompHardware {
             mem: self.mem,
             vi: Some(vi.to_fast3d()),
             stream_wait: Duration::ZERO,
+            shadow,
         };
         if let Some(dump) = &mut self.dump {
             dump.present(self.frames, &vi);

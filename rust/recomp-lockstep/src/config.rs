@@ -12,6 +12,8 @@
 //!
 //! - `RECOMP_STOP_FRAME=<n>`: exit at frame `n`.
 //! - `RECOMP_UNTHROTTLED=1`: run as fast as it can rather than 60 frames a second.
+//! - `RECOMP_DRAW_FROM=<frame>`: don't draw before that frame, or at all with `never`. The game
+//!   mustn't notice.
 //! - `RECOMP_RDRAM_DUMP=<frame>:<file>[,...]`: write RDRAM to a file at that frame.
 
 use std::path::PathBuf;
@@ -31,6 +33,8 @@ pub struct Config {
     pub hash_pages: bool,
     pub stop_frame: Option<u64>,
     pub unthrottled: bool,
+    /// The first frame to draw.
+    pub draw_from: u64,
     pub dumps: Vec<(u64, PathBuf)>,
 }
 
@@ -84,6 +88,11 @@ impl Config {
             hash_pages: flag("RECOMP_HASH_PAGES"),
             stop_frame: optional("RECOMP_STOP_FRAME")?,
             unthrottled: flag("RECOMP_UNTHROTTLED"),
+            draw_from: match var("RECOMP_DRAW_FROM").as_deref() {
+                Some("never") => u64::MAX,
+                Some(frame) => number("RECOMP_DRAW_FROM", frame)?,
+                None => 0,
+            },
             dumps,
         };
         config.enabled |= config.record.is_some()

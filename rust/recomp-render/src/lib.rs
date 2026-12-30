@@ -19,15 +19,29 @@ pub mod context;
 pub mod diag;
 pub mod dump;
 pub mod rdram;
+pub mod shadow;
 pub mod surface;
 pub mod vi;
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use context::{Fast3dContext, GfxTask};
 use surface::{NativeWindow, WindowSystem};
 use vi::ViRegs;
+
+static MEMORY_IS_THE_GAMES: AtomicBool = AtomicBool::new(false);
+
+/// From now on, never write RDRAM: keep drawn images that would be copied back to it in a
+/// [`shadow::Shadow`] (lockstep mode).
+pub fn leave_memory_alone() {
+    MEMORY_IS_THE_GAMES.store(true, Ordering::Relaxed);
+}
+
+fn memory_is_the_games() -> bool {
+    MEMORY_IS_THE_GAMES.load(Ordering::Relaxed)
+}
 
 thread_local! {
     static CONTEXT: RefCell<Option<Fast3dContext>> = const { RefCell::new(None) };

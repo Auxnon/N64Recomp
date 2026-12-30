@@ -221,6 +221,7 @@ fn main() {
                 mem,
                 vi: None,
                 stream_wait: Duration::ZERO,
+                shadow: None,
             };
             let summary = renderer.process_dl(
                 &hardware,
@@ -244,6 +245,7 @@ fn main() {
             mem,
             vi,
             stream_wait: Duration::ZERO,
+            shadow: None,
         };
         let pixels = read_back(&mut renderer, width, height, |r, view| {
             r.present_to(&hardware, view)

@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 use fast3d::{Command, DataFormat, Matrix, MemoryError, MemoryErrorKind, Rdram};
 use recomp_abi::{GuestMemory, RDRAM_BASE};
 
+use crate::shadow::Shadow;
+
 /// Bit 31 marks a KSEG0 pointer in extended-RDRAM mode (RT64's `ExtendedMask`).
 const EXTENDED: u32 = 0x8000_0000;
 /// The RDP's 24-bit address mask (`RDP_ADDRESS_MASK`).
@@ -60,6 +62,8 @@ pub struct RecompRdram<'m> {
     mem: GuestMemory<'m>,
     segments: [u32; 16],
     stream_wait: Duration,
+    /// Where writes go instead of memory, if anywhere.
+    shadow: Option<&'m Shadow>,
 }
 
 impl<'m> RecompRdram<'m> {
@@ -68,7 +72,14 @@ impl<'m> RecompRdram<'m> {
             mem,
             segments: [0; 16],
             stream_wait: Duration::ZERO,
+            shadow: None,
         }
+    }
+
+    /// Keeps writes in `shadow`, and reads them back from there.
+    pub fn shadowed(mut self, shadow: Option<&'m Shadow>) -> Self {
+        self.shadow = shadow;
+        self
     }
 
     /// Waits up to `wait` at a display list that branches to itself, for a game that streams
@@ -118,7 +129,13 @@ impl<'m> RecompRdram<'m> {
 
     /// The word holding RDRAM byte `offset`, in guest byte order. The caller has checked bounds.
     fn word_at(&self, offset: u64) -> [u8; 4] {
-        self.mem.read_u32(RDRAM_BASE + (offset & !3)).to_be_bytes()
+        let offset = offset & !3;
+        let word = self.mem.read_u32(RDRAM_BASE + offset);
+        match self.shadow {
+            None => word,
+            Some(shadow) => shadow.read(offset, word),
+        }
+        .to_be_bytes()
     }
 
     fn bytes<const N: usize>(&self, address: u64) -> Result<[u8; N], MemoryError> {
@@ -232,7 +249,10 @@ impl Rdram for RecompRdram<'_> {
     /// Writes a drawn image back into RDRAM, where the RDP would have left it.
     fn write_bytes(&self, address: u64, bytes: &[u8]) -> Result<(), MemoryError> {
         self.check(address, bytes.len() as u64)?;
-        self.mem.write_bytes(RDRAM_BASE + address, bytes);
+        match self.shadow {
+            None => self.mem.write_bytes(RDRAM_BASE + address, bytes),
+            Some(shadow) => shadow.write(&self.mem, address, bytes),
+        }
         Ok(())
     }
 
@@ -396,12 +416,40 @@ mod tests {
         let words = memory(2);
         let rdram = RecompRdram::new(GuestMemory::new(&words));
         rdram.write_bytes(1, &[0x12, 0x34, 0x56]).unwrap();
-        assert_eq!(rdram.read_bytes(0, 5).unwrap().as_ref(), [0, 0x12, 0x34, 0x56, 0]);
+        assert_eq!(
+            rdram.read_bytes(0, 5).unwrap().as_ref(),
+            [0, 0x12, 0x34, 0x56, 0]
+        );
         assert_eq!(
             rdram.write_bytes(6, &[0; 4]).unwrap_err().kind,
             MemoryErrorKind::OutOfBounds
         );
         assert_eq!(rdram.read_u16(6), Ok(0), "a refused write changes nothing");
+    }
+
+    #[test]
+    fn shadowed_writes_are_read_back_until_the_game_writes_there() {
+        let words = memory(2048);
+        let mem = GuestMemory::new(&words);
+        mem.write_u32(RDRAM_BASE + 4, 0x1111_1111);
+        let shadow = Shadow::new(mem.len_bytes());
+        let rdram = RecompRdram::new(mem).shadowed(Some(&shadow));
+        rdram.write_bytes(3, &[0xAA, 0xBB, 0xCC]).unwrap();
+        rdram.write_bytes(6, &[0xDD]).unwrap();
+        rdram.write_bytes(4094, &[1, 2, 3, 4]).unwrap();
+        let read = |at, n| rdram.read_bytes(at, n).unwrap().into_owned();
+        assert_eq!(read(0, 8), [0, 0, 0, 0xAA, 0xBB, 0xCC, 0xDD, 0x11]);
+        assert_eq!(read(4092, 8), [0, 0, 1, 2, 3, 4, 0, 0]);
+        // Memory itself is untouched, so another reader sees what the game wrote.
+        assert_eq!(mem.read_u32(RDRAM_BASE), 0);
+        assert_eq!(mem.read_u32(RDRAM_BASE + 4), 0x1111_1111);
+        // Once the game writes a word, that is what counts; its neighbor stays.
+        mem.write_u8(RDRAM_BASE + 7, 0x22);
+        assert_eq!(read(0, 8), [0, 0, 0, 0xAA, 0x11, 0x11, 0x11, 0x22]);
+        assert_eq!(
+            rdram.write_bytes(8190, &[0; 4]).unwrap_err().kind,
+            MemoryErrorKind::OutOfBounds
+        );
     }
 
     #[test]

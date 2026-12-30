@@ -252,8 +252,9 @@ impl Monkey {
             if self.held[port].1 == 0 {
                 let r = self.next();
                 let mut buttons = 0;
-                // A often, the other action buttons sometimes, START now and then.
-                for (bit, one_in) in [(0x8000, 3), (0x4000, 6), (0x2000, 8), (0x1000, 40)] {
+                // A often, the other action buttons sometimes. Not START, which tends to leave
+                // the game for a menu; a script can press it.
+                for (bit, one_in) in [(0x8000, 3), (0x4000, 6), (0x2000, 8)] {
                     if self.next().is_multiple_of(one_in) {
                         buttons |= bit;
                     }
@@ -385,7 +386,8 @@ mod tests {
         assert_ne!(frames, run(2));
         assert!(frames[..5].iter().all(|f| f[0] == Pad::IDLE));
         assert!(frames.iter().all(|f| f[3] == Pad::default()));
-        assert!(frames.iter().any(|f| f[0].buttons & 0x1000 != 0));
+        assert!(frames.iter().any(|f| f[0].buttons & 0x2000 != 0));
+        assert!(frames.iter().all(|f| f[0].buttons & 0x1000 == 0));
         assert!(frames.iter().any(|f| f[1].stick_y == 80));
     }
 }

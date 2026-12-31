@@ -42,6 +42,13 @@ struct Machine {
     corrupt_from: Option<u32>,
     wrong: u32,
     can_save: bool,
+    /// Whether the host's game can be put in place of this one's, to join.
+    can_jump: bool,
+    /// Its memory at a frame, from which on it is what it played: frame 0's, or the host's
+    /// game it jumped to.
+    base: (usize, u32),
+    /// The memory's value at each frame from the base on, as far as it is known.
+    values: std::cell::RefCell<Vec<u32>>,
 }
 
 const PAGE_WORDS: usize = crate::hash::PAGE_BYTES / 4;
@@ -50,10 +57,21 @@ impl Machine {
     /// Stands in for the game's memory at frame `n`: everything played so far, and whether it
     /// has gone wrong.
     fn memory(&self, n: usize) -> Vec<u32> {
-        let bytes = self.played[..n]
-            .iter()
-            .flat_map(crate::input::frame_to_bytes);
-        let mut memory = vec![crate::hash::combine(bytes.map(u64::from)) as u32; PAGE_WORDS];
+        let (from, base) = self.base;
+        let mut values = self.values.borrow_mut();
+        if values.is_empty() {
+            values.push(base);
+        }
+        while values.len() <= n - from {
+            let frame = &self.played[from + values.len() - 1];
+            let bytes = crate::input::frame_to_bytes(frame)
+                .into_iter()
+                .map(u64::from);
+            let last = u64::from(*values.last().unwrap());
+            values.push(crate::hash::combine([last].into_iter().chain(bytes)) as u32);
+        }
+        let value = values[n - from];
+        let mut memory = vec![value; PAGE_WORDS];
         memory.resize(5 * PAGE_WORDS, 7);
         memory[3 * PAGE_WORDS + 9] = self.wrong;
         memory
@@ -66,7 +84,15 @@ impl Machine {
 
     fn save_or_mend(&mut self, now: u64) {
         let n = self.played.len();
-        if self.peer.wants_save(n as u32) {
+        if self.peer.wants_memory() {
+            let memory = self.memory(n);
+            let state = State {
+                frame: n as u64,
+                words: Vec::new(),
+                memory,
+            };
+            self.peer.saved(n as u32, Some(state));
+        } else if self.peer.wants_save(n as u32) {
             let state = State {
                 frame: n as u64,
                 words: vec![1, 2, 3],
@@ -77,8 +103,20 @@ impl Machine {
         if let Some(state) = self.peer.mended() {
             let from = state.frame as usize;
             assert_eq!(state.words, [1, 2, 3]);
-            self.wrong = state.memory[3 * PAGE_WORDS + 9];
-            assert_eq!(state.memory, self.memory(from));
+            if from > n {
+                if !self.can_jump {
+                    self.peer.mend_done(false, now);
+                    return;
+                }
+                self.base = (from, state.memory[0]);
+                self.values.borrow_mut().clear();
+                self.played.resize(from, [Pad::IDLE; PORTS]);
+                self.held.resize(from, Pad::IDLE);
+                self.wrong = state.memory[3 * PAGE_WORDS + 9];
+            } else {
+                self.wrong = state.memory[3 * PAGE_WORDS + 9];
+                assert_eq!(state.memory, self.memory(from));
+            }
             self.peer.mend_done(true, now);
             for n in (from..n).filter(|&n| n.is_multiple_of(HASH_EVERY as usize)) {
                 self.hash(n);
@@ -139,6 +177,9 @@ impl World {
             corrupt_from: None,
             wrong: 0,
             can_save: true,
+            can_jump: true,
+            base: (0, 0),
+            values: Default::default(),
         });
         let i = self.machines.len() - 1;
         self.begin(i);
@@ -268,11 +309,15 @@ impl World {
         }
     }
 
-    /// Machines `a` and `b` played the same frames, as far as both got.
+    /// Machines `a` and `b` played the same frames, as far as both got (from where either
+    /// jumped to, if one did), and have the same memory.
     fn check_same(&self, a: usize, b: usize) {
-        let (a, b) = (&self.machines[a].played, &self.machines[b].played);
-        let n = a.len().min(b.len());
-        for i in 0..n {
+        let (a, b) = (&self.machines[a], &self.machines[b]);
+        let n = a.played.len().min(b.played.len());
+        let from = a.base.0.max(b.base.0);
+        assert_eq!(a.memory(n), b.memory(n));
+        let (a, b) = (&a.played, &b.played);
+        for i in from..n {
             assert_eq!(a[i], b[i], "frame {i}");
         }
     }
@@ -392,33 +437,91 @@ fn a_steady_line_is_smooth_and_its_delay_is_what_the_trip_needs() {
 
 #[test]
 fn joining_late_replays_the_game_so_far_without_stopping_it() {
-    let mut w = World::new(5);
+    for can_jump in [false, true] {
+        let mut w = World::new(5);
+        w.host(LAN);
+        w.run(120_000);
+        let before = w.machines[0].waited;
+        let line = Line {
+            delay: 25,
+            jitter: 5,
+            loss: 2,
+            twice: 0,
+        };
+        let guest = w.join(line, 0);
+        w.machines[guest].can_jump = can_jump;
+        w.run(10_000);
+        let start = w.start(guest).expect("caught up in 10 s") as usize;
+        assert!(start > 7200);
+        w.run(5_000);
+        assert!(
+            w.machines[0].waited - before < 200,
+            "waited {}",
+            w.machines[0].waited - before
+        );
+        w.check_same(0, guest);
+        w.check_heard(guest, start + 10);
+        assert!(
+            w.machines[0].played[7200..start]
+                .iter()
+                .all(|f| f[1] == Pad::IDLE)
+        );
+        // It took the host's game, or failing that played every frame.
+        let jumped = |n: &Notice| matches!(n, Notice::Jumped { frame, .. } if *frame > 7200);
+        let notices = &w.machines[guest].notices;
+        assert_eq!(notices.iter().any(jumped), can_jump, "{notices:?}");
+        assert_eq!(w.machines[guest].base.0 > 7200, can_jump);
+    }
+}
+
+/// Taking the host's game, a late player starts within a second or two, however long the game
+/// has gone on. One that joins early plays the frames through.
+#[test]
+fn joining_late_takes_the_hosts_game_and_early_plays_the_frames() {
+    for (seed, minutes, loss) in [(21, 0, 0), (22, 5, 0), (23, 5, 5)] {
+        let mut w = World::new(seed);
+        w.host(LAN);
+        let other = w.join(LAN, 0);
+        w.run(minutes * 60_000 + 3_000);
+        let line = Line {
+            delay: 20,
+            jitter: 5,
+            loss,
+            twice: 1,
+        };
+        let guest = w.join(line, 0);
+        let mut ms = 0;
+        while w.start(guest).is_none() {
+            w.step();
+            ms += 1;
+            assert!(ms < 15_000, "seed {seed}: not in after 15 s");
+        }
+        assert!(ms < 3_000, "seed {seed}: {ms} ms to join");
+        w.run(3_000);
+        for i in [other, guest] {
+            w.check_same(0, i);
+        }
+        let start = w.start(guest).unwrap() as usize;
+        w.check_heard(guest, start + 10);
+        let asked = |n: &Notice| matches!(n, Notice::Asking { .. });
+        assert_eq!(w.machines[guest].notices.iter().any(asked), minutes > 0);
+    }
+}
+
+/// If the host's game can't be saved, the late player plays the frames through.
+#[test]
+fn joining_late_plays_the_frames_if_the_hosts_game_cant_be_had() {
+    let mut w = World::new(24);
     w.host(LAN);
-    w.run(120_000);
-    let before = w.machines[0].waited;
-    let line = Line {
-        delay: 25,
-        jitter: 5,
-        loss: 2,
-        twice: 0,
-    };
-    let guest = w.join(line, 0);
-    w.run(10_000);
-    let start = w.start(guest).expect("caught up in 10 s") as usize;
-    assert!(start > 7200);
-    w.run(5_000);
-    assert!(
-        w.machines[0].waited - before < 200,
-        "waited {}",
-        w.machines[0].waited - before
-    );
+    w.run(60_000);
+    w.machines[0].can_save = false;
+    let guest = w.join(LAN, 0);
+    w.run(8_000);
+    assert!(w.start(guest).is_some());
+    assert_eq!(w.machines[guest].base.0, 0);
+    w.machines[0].can_save = true;
+    w.run(2_000);
     w.check_same(0, guest);
-    w.check_heard(guest, start + 10);
-    assert!(
-        w.machines[0].played[7200..start]
-            .iter()
-            .all(|f| f[1] == Pad::IDLE)
-    );
 }
 
 #[test]

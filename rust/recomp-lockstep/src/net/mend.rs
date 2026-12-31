@@ -5,6 +5,10 @@
 //! the pages that differ from its own. Meanwhile both play on. Once it is all there, the
 //! machine puts the saved game in place and plays the frames since again, which takes no time
 //! to speak of.
+//!
+//! A machine that joins late gets the host's game the same way, so as not to play every frame
+//! since the start (a *join*). It hasn't got that far, so its own memory to compare with is
+//! from whatever frame it is at, and it jumps ahead to the host's frame.
 
 use crate::hash::{PAGE_BYTES, pages_of};
 use crate::state::State;
@@ -59,13 +63,19 @@ impl Parts {
 
 /// Frames to try putting the game in place at, before asking for a newer one.
 const MAX_REFUSALS: u32 = 300;
-/// Parts asked for at once, and how many ms apart: under 1 MB/s, to leave room for inputs.
-const ASK_PARTS: usize = 8;
+/// How many ms apart parts are asked for, and how many at a time: at first, and at most.
+/// More each time, and half as many when one is lost, so as to take what the line has without
+/// crowding out the inputs for long (at most 6 MB/s).
 const ASK_EVERY_MS: u64 = 10;
+const FIRST_ASK: f64 = 8.0;
+const MOST_ASK: f64 = 64.0;
+const LEAST_ASK: f64 = 2.0;
 
 /// A machine's side of getting back in step.
 pub struct Mend {
     pub frame: u32,
+    /// For a join: our memory is from any frame, and the game jumps ahead to this one.
+    pub join: bool,
     /// Our memory at that frame, with the host's pages put in as they come.
     memory: Option<Vec<u32>>,
     /// `None` until the length is known.
@@ -81,12 +91,15 @@ pub struct Mend {
     refusals: u32,
     /// How many pages differed.
     pub pages: usize,
+    /// Parts to ask for at a time.
+    rate: f64,
 }
 
 impl Mend {
     pub fn new(frame: u32) -> Self {
         Self {
             frame,
+            join: false,
             memory: None,
             head: None,
             compared: false,
@@ -96,7 +109,21 @@ impl Mend {
             state: None,
             refusals: 0,
             pages: 0,
+            rate: FIRST_ASK,
         }
+    }
+
+    /// For a machine that joins: the host's game at `frame`, ahead of ours.
+    pub fn join(frame: u32) -> Self {
+        Self {
+            join: true,
+            ..Self::new(frame)
+        }
+    }
+
+    /// How many bytes are asked for every second, at the moment.
+    pub fn bytes_per_second(&self) -> f64 {
+        self.rate.floor() * PART_BYTES as f64 * 1000.0 / ASK_EVERY_MS as f64
     }
 
     /// Our own game at the frame. `None` if the host's can't be right.
@@ -106,7 +133,7 @@ impl Mend {
     }
 
     pub fn has_saved(&self) -> bool {
-        self.memory.is_some()
+        self.memory.is_some() || self.state.is_some()
     }
 
     /// The parts to ask for now, if it's time to; `trip_ms` is the round trip.
@@ -117,14 +144,24 @@ impl Mend {
         self.last_ask = now;
         let again = 2 * trip_ms as u64 + 40;
         let due = |asked: &u64| *asked == 0 || now - *asked > again;
+        let mut lost = false;
         let parts: Vec<u16> = (self.asked.iter_mut().enumerate())
             .filter(|(_, asked)| asked.as_ref().is_some_and(due))
-            .take(ASK_PARTS)
+            .take(self.rate as usize)
             .map(|(i, asked)| {
+                lost |= *asked != Some(0);
                 *asked = Some(now);
                 i as u16
             })
             .collect();
+        // Before the first part comes, the host may only be waiting to save the game.
+        if self.head.is_some() {
+            self.rate = if lost {
+                (self.rate / 2.0).max(LEAST_ASK)
+            } else {
+                (self.rate + 1.0).min(MOST_ASK)
+            };
+        }
         (!parts.is_empty()).then_some(parts)
     }
 

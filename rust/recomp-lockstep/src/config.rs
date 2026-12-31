@@ -23,10 +23,16 @@
 //!   that the same happens again.
 //! - `RECOMP_DESYNC_TEST=<frame>`: from that frame, play half a second of wrong inputs on this
 //!   machine alone, to see a network game recover.
-//! - `RECOMP_UNTHROTTLED=1`: run as fast as it can rather than 60 frames a second.
+//! - `RECOMP_UNTHROTTLED=1`: run as fast as it can rather than 60 frames a second, and
+//!   `RECOMP_UNTHROTTLED_UNTIL=<frame>`: until that frame, as a host that has played a while.
+//! - `RECOMP_NET_REPLAY=1`: joining, play every frame since the start, rather than take the
+//!   host's game.
 //! - `RECOMP_DRAW_FROM=<frame>`: don't draw before that frame, or at all with `never`. The game
 //!   mustn't notice.
 //! - `RECOMP_RDRAM_DUMP=<frame>:<file>[,...]`: write RDRAM to a file at that frame.
+//! - `RECOMP_SAVE_STATE=<frame>:<file>`: save the game to a file at that frame (or the first one
+//!   after it can be), and `RECOMP_LOAD_STATE=<file>`: put that game in place at the first frame
+//!   it can be, and go on from there. For testing what a joining player does.
 
 use std::path::PathBuf;
 
@@ -46,9 +52,12 @@ pub struct Config {
     pub hash_pages: bool,
     pub stop_frame: Option<u64>,
     pub unthrottled: bool,
+    pub unthrottled_until: Option<u64>,
     /// The first frame to draw.
     pub draw_from: u64,
     pub dumps: Vec<(u64, PathBuf)>,
+    pub save_state: Option<(u64, PathBuf)>,
+    pub load_state: Option<PathBuf>,
     pub net: Option<NetConfig>,
     pub rollback_test: Option<(u64, u64)>,
     pub desync_test: Option<u64>,
@@ -94,6 +103,14 @@ impl Config {
                 Ok::<_, String>((number("RECOMP_RDRAM_DUMP", frame)?, PathBuf::from(file)))
             })
             .collect::<Result<_, _>>()?;
+        let save_state = var("RECOMP_SAVE_STATE")
+            .map(|value| {
+                let (frame, file) = value
+                    .split_once(':')
+                    .ok_or("RECOMP_SAVE_STATE: expected <frame>:<file>")?;
+                Ok::<_, String>((number("RECOMP_SAVE_STATE", frame)?, PathBuf::from(file)))
+            })
+            .transpose()?;
         let role = match (var("RECOMP_NET_HOST"), var("RECOMP_NET_JOIN")) {
             (None, None) => None,
             (Some(_), Some(_)) => return Err("can't both host and join".into()),
@@ -145,13 +162,21 @@ impl Config {
             hash_pages: flag("RECOMP_HASH_PAGES"),
             stop_frame: optional("RECOMP_STOP_FRAME")?,
             unthrottled: flag("RECOMP_UNTHROTTLED"),
+            unthrottled_until: optional("RECOMP_UNTHROTTLED_UNTIL")?,
             draw_from: match var("RECOMP_DRAW_FROM").as_deref() {
                 Some("never") => u64::MAX,
                 Some(frame) => number("RECOMP_DRAW_FROM", frame)?,
                 None => 0,
             },
             dumps,
-            net: role.map(|role| NetConfig { role, delay, lag }),
+            save_state,
+            load_state: path("RECOMP_LOAD_STATE"),
+            net: role.map(|role| NetConfig {
+                role,
+                delay,
+                lag,
+                replay: flag("RECOMP_NET_REPLAY"),
+            }),
             input_port,
             rollback_test,
             desync_test: optional("RECOMP_DESYNC_TEST")?,
@@ -161,7 +186,8 @@ impl Config {
             || script.is_some()
             || config.monkey.is_some()
             || config.net.is_some()
-            || config.hash_log.is_some();
+            || config.hash_log.is_some()
+            || config.load_state.is_some();
         Ok(config)
     }
 }
@@ -226,6 +252,7 @@ mod tests {
                     jitter: 5,
                     loss: 0
                 }),
+                replay: false,
             }))
         );
         assert!(net(&[("RECOMP_NET_HOST", "1"), ("RECOMP_NET_JOIN", "x")]).is_err());
@@ -237,6 +264,7 @@ mod tests {
             ("RECOMP_INPUT_MONKEY", "x"),
             ("RECOMP_INPUT_SCRIPT", "A"),
             ("RECOMP_RDRAM_DUMP", "5"),
+            ("RECOMP_SAVE_STATE", "x"),
             ("RECOMP_ROLLBACK_TEST", "5"),
             ("RECOMP_ROLLBACK_TEST", "5,6"),
             ("RECOMP_DESYNC_TEST", "x"),

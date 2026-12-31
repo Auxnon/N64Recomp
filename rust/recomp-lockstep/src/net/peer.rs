@@ -9,6 +9,12 @@
 //! and from there on the client's own inputs fill it. If it goes quiet, the port is vacant
 //! again. So joining, joining late and coming back after a lost connection are all one thing.
 //!
+//! Except that playing it all through takes a while, once the game has gone on for some
+//! minutes. So a client that is far behind also asks for the host's game at a frame a little
+//! ahead (as [`super::mend`] does for one out of step), and once that is here and can be put in
+//! place, jumps ahead to it; the frames before it are never played. If it can't be, the client
+//! plays on through the history as before.
+//!
 //! Every input goes through the host, which forwards it to the others as it comes. A lost
 //! datagram costs nothing but time: each one repeats everything the receiver hasn't confirmed.
 //!
@@ -55,6 +61,11 @@ const MAX_KEPT: usize = 3;
 const SETTLE_MS: u64 = 3_000;
 /// What a client says before its first memory hash: for a frame that never comes.
 const NO_HASH: (u32, u64) = (u32::MAX, 0);
+/// How far behind the host a joining client must be to take its game rather than play the
+/// frames through (10 s of the game, which take a second or two to play), and how many times it
+/// asks for one.
+const JOIN_FROM: u32 = 600;
+const MAX_JOINS: u32 = 4;
 
 /// The round trip to the other side.
 #[derive(Clone, Copy, Debug, Default)]
@@ -182,6 +193,9 @@ struct Guest<A> {
     mend: Option<Box<Mend>>,
     /// The host's word on a difference is out of date before this time.
     settled: u64,
+    /// How many times it has asked for the host's game to join with, and when it first did.
+    joins: u32,
+    asked: u64,
 }
 
 enum Role<A> {
@@ -220,6 +234,17 @@ pub enum Notice {
     Mended {
         frame: u32,
         pages: usize,
+    },
+    /// This machine, joining, asks for the host's game at that frame.
+    Asking {
+        frame: u32,
+    },
+    /// It took the host's game at that frame, to join without playing the frames before.
+    Jumped {
+        frame: u32,
+        pages: usize,
+        /// ms since it asked.
+        ms: u64,
     },
 }
 
@@ -285,8 +310,17 @@ impl<A: Copy + Eq + Hash> Peer<A> {
             differs: None,
             mend: None,
             settled: 0,
+            joins: 0,
+            asked: 0,
         };
         Self::new(game, Role::Guest(guest), frame_ms, delay)
+    }
+
+    /// Joining, plays every frame since the start rather than take the host's game.
+    pub fn play_every_frame(&mut self) {
+        if let Role::Guest(guest) = &mut self.role {
+            guest.joins = MAX_JOINS;
+        }
     }
 
     /// Frames between reading this machine's controller and its input counting.
@@ -745,8 +779,17 @@ impl<A: Copy + Eq + Hash> Peer<A> {
             Role::Guest(guest) => guest
                 .mend
                 .as_ref()
-                .is_some_and(|mend| mend.frame == n && !mend.has_saved()),
+                .is_some_and(|mend| mend.frame == n && !mend.has_saved() && !mend.join),
             Role::Alone { .. } => false,
+        }
+    }
+
+    /// Whether to pass the game's memory, at any frame, to [`Peer::saved`]: it joins with the
+    /// host's game.
+    pub fn wants_memory(&self) -> bool {
+        match &self.role {
+            Role::Guest(guest) => (guest.mend.as_ref()).is_some_and(|m| m.join && !m.has_saved()),
+            _ => false,
         }
     }
 
@@ -789,10 +832,24 @@ impl<A: Copy + Eq + Hash> Peer<A> {
             return;
         };
         if done {
-            self.notices.push(Notice::Mended {
-                frame: mend.frame,
-                pages: mend.pages,
+            let (frame, pages) = (mend.frame, mend.pages);
+            self.notices.push(match mend.join {
+                false => Notice::Mended { frame, pages },
+                true => Notice::Jumped {
+                    frame,
+                    pages,
+                    ms: now - guest.asked,
+                },
             });
+            if mend.join {
+                // The frames before aren't played, so their inputs aren't needed either.
+                for stream in &mut self.streams {
+                    if stream.len() < frame as usize {
+                        stream.resize(frame as usize, Pad::IDLE);
+                    }
+                }
+                self.frame = self.frame.max(frame);
+            }
             guest.settled = now + SETTLE_MS;
             guest.differs = None;
             guest.mend = None;
@@ -807,11 +864,40 @@ impl<A: Copy + Eq + Hash> Peer<A> {
         let Role::Guest(guest) = &mut self.role else {
             return;
         };
-        let (Some(token), Some(_), Some(_)) = (guest.token, guest.differs, guest.start) else {
+        let Some(token) = guest.token else {
             return;
         };
-        let frame = (self.frame + SAVE_AHEAD).next_multiple_of(HASH_EVERY);
-        let mend = guest.mend.get_or_insert_with(|| Box::new(Mend::new(frame)));
+        // Already there by playing the frames: no need.
+        if guest
+            .mend
+            .as_ref()
+            .is_some_and(|m| m.join && self.frame >= m.frame)
+        {
+            guest.mend = None;
+        }
+        let host = guest
+            .host_frame
+            .map(|(frame, at)| frame + ((now - at) as f64 / self.frame_ms) as u32);
+        let mend = match &mut guest.mend {
+            Some(mend) => mend,
+            None if guest.differs.is_some() && guest.start.is_some() => {
+                let frame = (self.frame + SAVE_AHEAD).next_multiple_of(HASH_EVERY);
+                guest.mend.insert(Box::new(Mend::new(frame)))
+            }
+            None if guest.start.is_none()
+                && guest.joins < MAX_JOINS
+                && host.is_some_and(|host| host > self.frame + JOIN_FROM) =>
+            {
+                let frame = (host.unwrap_or(0) + SAVE_AHEAD).next_multiple_of(HASH_EVERY);
+                guest.joins += 1;
+                if guest.joins == 1 {
+                    guest.asked = now;
+                }
+                self.notices.push(Notice::Asking { frame });
+                guest.mend.insert(Box::new(Mend::join(frame)))
+            }
+            None => return,
+        };
         let trip = guest.trip.smooth.map_or(100.0, |(trip, _)| trip);
         if let Some(parts) = mend.ask(now, trip) {
             let ask = Message::Ask {

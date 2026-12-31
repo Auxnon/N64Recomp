@@ -7,6 +7,7 @@
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use recomp_abi::{GuestMemory, RDRAM_BASE};
@@ -111,6 +112,8 @@ pub struct Session {
     /// Every frame's controllers so far.
     played: Vec<Frame>,
     rollback: Option<Rollback>,
+    /// `RECOMP_LOAD_STATE`'s game, until it is in place, and how often it couldn't be.
+    load: Option<(State, u32)>,
 }
 
 /// `RECOMP_ROLLBACK_TEST`: goes back again and again, and checks that the same happens.
@@ -153,6 +156,15 @@ impl Session {
                 pages: config.hash_pages.then(Vec::new),
             }),
         };
+        let load = match &config.load_state {
+            None => None,
+            Some(path) => Some((
+                File::open(path)
+                    .and_then(State::read)
+                    .map_err(|e| at(path, e))?,
+                0,
+            )),
+        };
         let link = match &config.net {
             None => None,
             Some(net) => {
@@ -183,8 +195,55 @@ impl Session {
                 refused: 0,
                 different: 0,
             }),
+            load,
             config,
         })
+    }
+
+    /// The game jumped ahead to frame `n`, without playing the frames between.
+    fn jumped(&mut self, n: u64) {
+        let n = n as usize;
+        if n > self.played.len() {
+            self.played.resize(n, [Pad::IDLE; PORTS]);
+            if self.recorder.take().is_some() {
+                eprintln!("[lockstep] the recording stops: the frames before {n} weren't played");
+            }
+        }
+    }
+
+    /// `RECOMP_SAVE_STATE` and `RECOMP_LOAD_STATE`'s part of a frame boundary. Returns the
+    /// frame the game is at now.
+    fn files(&mut self, n: u64, game: &mut dyn Machine) -> u64 {
+        if let Some((at, path)) = &self.config.save_state
+            && n >= *at
+            && let Ok(state) = game.save(n)
+        {
+            let written = File::create(path).and_then(|file| state.write(BufWriter::new(file)));
+            match written {
+                Ok(()) => eprintln!("[lockstep] saved the game at frame {n}"),
+                Err(e) => eprintln!("[lockstep] couldn't write {}: {e}", path.display()),
+            }
+            self.config.save_state = None;
+        }
+        let Some((state, tries)) = &mut self.load else {
+            return n;
+        };
+        match game.restore(state) {
+            Ok(()) => {
+                let to = state.frame;
+                eprintln!("[lockstep] put the saved game of frame {to} in place at frame {n}");
+                self.load = None;
+                self.jumped(to);
+                to
+            }
+            Err(why) => {
+                *tries += 1;
+                if tries.is_power_of_two() {
+                    eprintln!("[lockstep] not at frame {n}: {why}");
+                }
+                n
+            }
+        }
     }
 
     /// The controllers the game finds when it starts, before frame 0: the connected ones, with
@@ -229,12 +288,22 @@ impl Session {
             Some(earlier) => earlier,
             None => n,
         };
-        let n = match &self.link {
+        let n = self.files(n, game);
+        let n_mended = match &self.link {
             Some(link) => {
-                if link.wants_save(n as u32) {
+                if link.wants_memory() {
+                    link.saved(n as u32, Some(memory(mem, n)));
+                } else if link.wants_save(n as u32) {
                     link.saved(n as u32, game.save(n).ok());
                 }
-                link.mend(|state| game.restore(state).is_ok()).unwrap_or(n)
+                link.mend(|state| game.restore(state).is_ok())
+            }
+            None => None,
+        };
+        let n = match n_mended {
+            Some(to) => {
+                self.jumped(to);
+                to
             }
             None => n,
         };
@@ -273,8 +342,9 @@ impl Session {
             }
         }
         self.hurrying = again || (self.link.is_some() && self.hurrying);
+        let early = self.config.unthrottled_until.is_some_and(|until| n < until);
         if let Some(pace) = &mut self.pace {
-            if self.hurrying {
+            if self.hurrying || early {
                 pace.from = None;
             } else {
                 pace.wait(n);
@@ -404,6 +474,17 @@ impl Session {
                 test.done, test.refused, test.different
             );
         }
+    }
+}
+
+/// The game's memory, as a saved game without the rest.
+fn memory(mem: &GuestMemory, n: u64) -> State {
+    let words = mem.rdram();
+    let words = &words[..words.len().min(hash::RDRAM_BYTES / 4)];
+    State {
+        frame: n,
+        words: Vec::new(),
+        memory: words.iter().map(|w| w.load(Ordering::Relaxed)).collect(),
     }
 }
 
@@ -577,6 +658,49 @@ mod tests {
         let recorded = read_recording(File::open(&path).unwrap()).unwrap();
         std::fs::remove_file(path).unwrap();
         assert_eq!(recorded, played);
+    }
+
+    #[test]
+    fn a_saved_game_from_a_file_is_put_in_place_and_played_on_from() {
+        let path = scratch("state");
+        let mem = memory();
+        let play = |config: Config, frames: u64| {
+            let mut session = Session::new(config, 1, || 0).unwrap();
+            let mut n = 0;
+            let mut seen = Vec::new();
+            for _ in 0..frames {
+                let mut local = [Pad::IDLE; PORTS];
+                local[0].buttons = 7;
+                let outcome = session.frame(n, &mem, &mut Copied(&mem), || local, || false);
+                let Outcome::Play { frame, pads } = outcome else {
+                    panic!("{outcome:?}");
+                };
+                seen.push(frame);
+                let sum = mem.read_u32(RDRAM_BASE).wrapping_mul(3);
+                mem.write_u32(RDRAM_BASE, sum.wrapping_add(pads[0].buttons.into()));
+                n = frame + 1;
+            }
+            (seen, mem.read_u32(RDRAM_BASE))
+        };
+        let base = Config {
+            unthrottled: true,
+            ..Config::default()
+        };
+        let save = Config {
+            save_state: Some((30, path.clone())),
+            ..base.clone()
+        };
+        let (_, whole) = play(save, 50);
+        mem.write_u32(RDRAM_BASE, 0);
+        let load = Config {
+            load_state: Some(path.clone()),
+            ..base
+        };
+        // Put in place at frame 0, which goes on from frame 30.
+        let (seen, jumped) = play(load, 20);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(seen, Vec::from_iter(30..50));
+        assert_eq!(jumped, whole);
     }
 
     #[test]

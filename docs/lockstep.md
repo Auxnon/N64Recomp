@@ -36,6 +36,24 @@ gets all inputs since the start, plays them through undrawn, and takes a free po
 in the middle of a level is the same as joining at the start, and so is coming back after a
 lost connection. A player who is quiet for 5 seconds leaves an idle controller behind.
 
+Playing every frame since the start takes a while once the game has gone on: 20 minutes are
+72,000 frames, which take 25 to 40 seconds to play here or in a browser. So a player more than
+600 frames (10 seconds) behind also asks for the host's saved game, at a frame a little ahead of
+the host's, as one out of step does (below). Its own memory, at whatever frame it has got to, is
+what the host's is compared with, so only the pages that differ are sent: for Gauntlet a few
+hundred, under 2 MB. Once it is all there, the game is put in place at the next frame it can be,
+and the player jumps ahead to the host's frame without playing the ones between. It then catches
+up the last second or so as usual. Joining takes one to three seconds, however long the game has
+run, here and in a browser.
+
+That only works if the joining game's threads already wait where the host's do (see below).
+Gauntlet's do from its first frame on, so its saved game is put in place at once. A game whose
+threads only get there after a while still gets there: the joiner plays the frames from the
+start meanwhile, and tries the saved game at each of them. If it can't be put in place in 300
+frames, or the host can't save its game, a newer one is asked for, four times in all; after
+that, or if the joiner gets to the frame by playing first, it plays every frame through as
+before. `RECOMP_NET_REPLAY=1` makes a joiner do that from the start.
+
 The ROM and the protocol version must match, or the host refuses.
 
 ## Falling out of step, and back in
@@ -43,7 +61,9 @@ The ROM and the protocol version must match, or the host refuses.
 Every 60 frames each player's memory (a hash of all 8 MB, the clock and the TLB) is compared
 with the host's. If one differs, it takes over the host's game (`net/mend.rs`): both save their
 game at an agreed frame, the client fetches the 4 KiB pages that differ, puts the host's game
-in place, and plays the frames since again. The others don't wait for it.
+in place, and plays the frames since again. The others don't wait for it. Pages are asked for
+a few at a time, more each time while none are lost and half as many when one is, up to
+6 MB/s, so as to use the line without crowding out the inputs for long.
 
 A saved game (`recomp-runtime/src/cxx/state.rs`) is RDRAM, each game thread's registers, the
 event and clock state, and what the game's native code adds with `recomp_lockstep_game_state`
@@ -65,6 +85,13 @@ RECOMP_REPLAY=a.rec RECOMP_ROLLBACK_TEST=300,60 ./Game rom.z64
 
 # In a network game: go wrong on purpose at frame 5000, on this machine alone
 RECOMP_NET_JOIN=<host> RECOMP_DESYNC_TEST=5000 ./Game rom.z64
+
+# A host that has played for 20 minutes, in under a minute, for someone to join
+RECOMP_NET_HOST=1 RECOMP_UNTHROTTLED_UNTIL=72000 RECOMP_INPUT_MONKEY=1 ./Game rom.z64
+
+# Whether a saved game can be put in place in a game that has just started, as when joining
+RECOMP_REPLAY=a.rec RECOMP_SAVE_STATE=72000:a.state ./Game rom.z64
+RECOMP_REPLAY=a.rec RECOMP_LOAD_STATE=a.state ./Game rom.z64
 ```
 
 `RECOMP_AUDIO_DUMP=<file>` writes every buffer the game plays to a file, as raw 16-bit stereo, at

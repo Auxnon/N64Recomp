@@ -27,6 +27,8 @@ pub struct NetConfig {
     /// not set.
     pub delay: Option<u32>,
     pub lag: Option<Lag>,
+    /// Joining, play every frame since the start, rather than take the host's game.
+    pub replay: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,6 +230,13 @@ impl Shared {
                 "[net] back in step: took over the host's game from frame {frame} \
                  ({pages} pages differed)"
             ),
+            Notice::Asking { frame } => {
+                eprintln!("[net] asking for the host's game at frame {frame}, to join with")
+            }
+            Notice::Jumped { frame, pages, ms } => eprintln!(
+                "[net] took the host's game at frame {frame}, {ms} ms after asking \
+                 ({pages} pages differed); the frames before aren't played"
+            ),
             Notice::Refused(reason) => {
                 eprintln!(
                     "[net] the host refused: {}",
@@ -273,7 +282,11 @@ impl Link {
             Role::Host(_) => Peer::host(game, frame_ms, config.delay),
             Role::Join(_) => {
                 let nonce = random.hash_one(Instant::now());
-                Peer::join(game, address, nonce, frame_ms, config.delay)
+                let mut peer = Peer::join(game, address, nonce, frame_ms, config.delay);
+                if config.replay {
+                    peer.play_every_frame();
+                }
+                peer
             }
         };
         let shared = Arc::new(Shared {
@@ -324,12 +337,18 @@ impl Link {
         self.shared.peer().wants_save(n)
     }
 
+    /// Whether to pass the game's memory (at any frame) to [`Link::saved`], to join with the
+    /// host's game.
+    pub fn wants_memory(&self) -> bool {
+        self.shared.peer().wants_memory()
+    }
+
     pub fn saved(&self, n: u32, state: Option<State>) {
         self.shared.peer().saved(n, state);
     }
 
-    /// If this machine fell out of step and the host's game is here, puts it in place with
-    /// `restore`. Returns the frame it is from.
+    /// If this machine fell out of step, or joins, and the host's game is here, puts it in
+    /// place with `restore`. Returns the frame it is from.
     pub fn mend(&self, restore: impl FnOnce(&State) -> bool) -> Option<u64> {
         let mut peer = self.shared.peer();
         let state = peer.mended()?;
@@ -436,6 +455,7 @@ mod tests {
             role,
             delay: None,
             lag,
+            replay: false,
         };
         let host = Link::new(&config(Role::Host(0), None), 1, FRAME_MS).unwrap();
         let port = host.address().port();
@@ -472,6 +492,7 @@ mod tests {
             role,
             delay: None,
             lag: None,
+            replay: false,
         };
         let host = Link::new(&config(Role::Host(0)), 1, FRAME_MS).unwrap();
         let address = format!("localhost:{}", host.address().port());

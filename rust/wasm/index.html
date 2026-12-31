@@ -38,6 +38,7 @@
 <p id="news"><span id="line"></span> <button id="copy" type="button" hidden>Copy the link</button></p>
 <script type="module">
     import { connect, missing, start } from './page.mjs';
+    import { sound } from './sound.mjs';
 
     const canvas = document.querySelector('canvas');
     const say = (text) => {
@@ -102,7 +103,7 @@
         });
     };
 
-    const play = async (rom) => {
+    const play = async (rom, sound) => {
         say('Starting…');
         const choice = form.elements.with.value;
         const net = choice === 'alone' ? undefined
@@ -112,11 +113,13 @@
         const [width, height] = fit();
         Object.assign(canvas, { width, height });
         const pictures = globalThis.test?.pictures;
+        if (globalThis.test) globalThis.test.sound = sound;
         const printed = [];
         globalThis.game = await start({
             program: await program,
             canvas,
             net,
+            sound,
             files: { '/game.z64': rom },
             args: ['/game.z64'],
             env: { HOME: '/', XDG_DATA_HOME: '/data', RECOMP_LOCKSTEP: '1', ...settings },
@@ -160,8 +163,15 @@
         form.onsubmit = async (e) => {
             e.preventDefault();
             startButton.disabled = true;
+            // Now, while the click lets the page start making sound.
+            let speakers;
             try {
-                await play(new Uint8Array(await input.files[0].arrayBuffer()));
+                speakers = sound();
+            } catch (e) {
+                console.warn('no sound:', e);
+            }
+            try {
+                await play(new Uint8Array(await input.files[0].arrayBuffer()), speakers);
             } catch (e) {
                 say(`The game couldn't be started: ${e.message}`);
                 startButton.disabled = false;

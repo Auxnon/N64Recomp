@@ -1,0 +1,3 @@
+// In place of the C++ library's, for the RSP's vector unit in WebAssembly (librecomp/rsp.hpp).
+#pragma once
+#include <stdint.h>

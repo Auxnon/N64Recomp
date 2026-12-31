@@ -31,8 +31,14 @@ impl Source {
 
     /// The next frame for a sound card at `device_rate`, interpolated; silence when the queue
     /// is empty.
+    /// How fast to play, against the game's rate: [`KEEP_QUEUED`] says why.
+    fn speed(&self) -> f64 {
+        let keep = f64::from(self.rate) * KEEP_QUEUED;
+        1.0 + ((self.queue.len() as f64 - keep) / keep).clamp(-1.0, 1.0) * MOST_CHANGE
+    }
+
     fn next(&mut self, device_rate: u32) -> [f32; 2] {
-        self.between += f64::from(self.rate) / f64::from(device_rate);
+        self.between += f64::from(self.rate) / f64::from(device_rate) * self.speed();
         while self.between >= 1.0 {
             self.between -= 1.0;
             self.before = self.after;
@@ -41,6 +47,14 @@ impl Source {
         }
         let t = self.between as f32;
         [0, 1].map(|side| self.before[side] + (self.after[side] - self.before[side]) * t)
+    }
+
+    /// Queues frames, unless [`MOST_QUEUED`] already are.
+    fn add(&mut self, frames: &[[i16; 2]]) {
+        let most = (f64::from(self.rate) * MOST_QUEUED) as usize;
+        if self.queue.len() < most {
+            self.queue.extend(frames);
+        }
     }
 
     /// Fills interleaved `output` for a sound card with this many channels: the first two get
@@ -116,11 +130,21 @@ pub fn set_rate(rate: u32) {
     lock(&SOURCE).rate = rate.max(1);
 }
 
+/// Seconds of sound to keep queued. The game's clock and the sound card's drift apart a little,
+/// so playback goes up to [`MOST_CHANGE`] faster when more is queued, and slower when less is:
+/// too little to hear, and enough that it never runs dry or piles up for that reason.
+const KEEP_QUEUED: f64 = 0.06;
+const MOST_CHANGE: f64 = 0.005;
+
+/// The most sound queued, in seconds. More is dropped, so that a game that runs ahead of the
+/// sound card, or catches up after a pause, isn't heard later and later.
+const MOST_QUEUED: f64 = 0.15;
+
 /// Queues interleaved left and right samples. Dropped if there is no sound card, as nothing
-/// would ever take them.
+/// would ever take them, or if [`MOST_QUEUED`] is.
 pub fn queue(samples: &[i16]) {
     if lock(&STREAM).is_some() {
-        lock(&SOURCE).queue.extend(samples.as_chunks().0);
+        lock(&SOURCE).add(samples.as_chunks().0);
     }
 }
 
@@ -132,6 +156,13 @@ pub fn queued_frames() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Equal but for the drift correction, which these short queues slow by up to 0.5%.
+    fn about(left: &[f32], right: &[f32]) {
+        let close =
+            left.len() == right.len() && left.iter().zip(right).all(|(a, b)| (a - b).abs() < 0.01);
+        assert!(close, "{left:?} is not about {right:?}");
+    }
 
     fn source(rate: u32, frames: &[[i16; 2]]) -> Source {
         Source {
@@ -147,9 +178,9 @@ mod tests {
         let mut output = [1.0f32; 10];
         source.fill(&mut output, 2, 48000);
         // One frame late, then as queued, then silence.
-        assert_eq!(
-            output,
-            [0.0, 0.0, 0.5, -0.5, 0.25, 0.0, 0.0, 0.25, 0.0, 0.0]
+        about(
+            &output,
+            &[0.0, 0.0, 0.5, -0.5, 0.25, 0.0, 0.0, 0.25, 0.0, 0.0],
         );
     }
 
@@ -157,7 +188,7 @@ mod tests {
     fn slower_sound_is_interpolated() {
         let mut source = source(24000, &[[16384, 0], [0, 0]]);
         let left: Vec<f32> = (0..5).map(|_| source.next(48000)[0]).collect();
-        assert_eq!(left, [0.0, 0.0, 0.25, 0.5, 0.25]);
+        about(&left, &[0.0, 0.0, 0.25, 0.5, 0.25]);
     }
 
     #[test]
@@ -172,15 +203,37 @@ mod tests {
     }
 
     #[test]
+    fn a_full_queue_takes_no_more() {
+        let mut source = source(22050, &[]);
+        for _ in 0..100 {
+            source.add(&[[1, 1]; 192]);
+        }
+        let most = (22050.0 * MOST_QUEUED) as usize;
+        assert!((most..most + 192).contains(&source.queue.len()));
+    }
+
+    #[test]
     fn other_channel_counts() {
         let mut mono = source(48000, &[[16384, 0]]);
         let mut output = [0.0f32; 2];
         mono.fill(&mut output, 1, 48000);
-        assert_eq!(output, [0.0, 0.25]);
+        about(&output, &[0.0, 0.25]);
 
         let mut surround = source(48000, &[[16384, 8192]]);
         let mut output = [9.0f32; 8];
         surround.fill(&mut output, 4, 48000);
-        assert_eq!(output[4..], [0.5, 0.25, 0.0, 0.0]);
+        about(&output[4..], &[0.5, 0.25, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn drift_is_made_up_for() {
+        let keep = (22050.0 * KEEP_QUEUED) as usize;
+        let speed = |frames: usize| source(22050, &vec![[0, 0]; frames]).speed();
+        assert!((speed(keep) - 1.0).abs() < 1e-3);
+        assert!(speed(keep / 2) < 1.0 && speed(2 * keep) > 1.0);
+        assert_eq!(
+            [speed(0), speed(100 * keep)],
+            [1.0 - MOST_CHANGE, 1.0 + MOST_CHANGE]
+        );
     }
 }

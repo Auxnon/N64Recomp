@@ -186,6 +186,55 @@ struct EventMesg {
     msg: i32,
 }
 
+/// The audio interface, timed by the video interrupts so that every machine agrees on it. Its
+/// event goes out each time it could take another buffer, which is once per buffer's length of
+/// playing, so a game that makes a buffer for each event makes as much sound as is played. The
+/// event is due at the VI after it would have come; the game needn't know.
+#[derive(Clone, Copy, Debug)]
+struct Ai {
+    /// Frames per second (`osAiSetFrequency`); 0 until set.
+    rate: u32,
+    /// The length of the last buffer queued, in frames; 0 until one is.
+    buffer: u32,
+    /// Playing done since the last event, in 60ths of a frame: each VI adds `rate`.
+    played: u64,
+}
+
+impl Ai {
+    const fn new() -> Self {
+        Self {
+            rate: 0,
+            buffer: 0,
+            played: 0,
+        }
+    }
+
+    /// One VI: how many AI events it brings. Until the game has set a rate and queued a buffer,
+    /// one, as every VI did before.
+    fn vi(&mut self) -> u64 {
+        if self.rate == 0 || self.buffer == 0 {
+            return 1;
+        }
+        let per_event = 60 * u64::from(self.buffer);
+        self.played += u64::from(self.rate);
+        let events = self.played / per_event;
+        self.played %= per_event;
+        events
+    }
+
+    fn save(self) -> [u64; 3] {
+        [u64::from(self.rate), u64::from(self.buffer), self.played]
+    }
+
+    fn load(next: &mut impl FnMut() -> Option<u64>) -> Option<Self> {
+        Some(Self {
+            rate: u32::try_from(next()?).ok()?,
+            buffer: u32::try_from(next()?).ok()?,
+            played: next()?,
+        })
+    }
+}
+
 /// Everything `events_context.message_mutex` guards.
 #[derive(Clone)]
 struct State {
@@ -199,6 +248,7 @@ struct State {
     si: EventMesg,
     /// VIs until the next VI message.
     remaining_retraces: i32,
+    ai_playback: Ai,
 }
 
 /// The only field ever shown: the C++'s `field` is never changed from 0.
@@ -329,6 +379,7 @@ impl State {
         for e in [self.sp, self.dp, self.ai, self.si] {
             out.extend([e.mq, e.msg].map(word));
         }
+        out.extend(self.ai_playback.save());
         out
     }
 
@@ -355,6 +406,7 @@ impl State {
                 msg: int(next())?,
             };
         }
+        self.ai_playback = Ai::load(&mut next)?;
         words.next().is_none().then_some(())
     }
 }
@@ -399,6 +451,7 @@ impl<H: EventsHost> Events<H> {
                 ai: EventMesg { mq: 0, msg: 0 },
                 si: EventMesg { mq: 0, msg: 0 },
                 remaining_retraces: 1,
+                ai_playback: Ai::new(),
             }),
             total_vis,
         }
@@ -423,6 +476,16 @@ impl<H: EventsHost> Events<H> {
             OS_EVENT_SI => state.si = mesg,
             _ => {}
         }
+    }
+
+    /// `osAiSetFrequency(rate)`.
+    pub fn ai_set_frequency(&self, rate: u32) {
+        lock(&self.state).ai_playback.rate = rate;
+    }
+
+    /// `osAiSetNextBuffer` of `frames` stereo frames.
+    pub fn ai_queue(&self, frames: u32) {
+        lock(&self.state).ai_playback.buffer = frames;
     }
 
     /// `osViSetEvent(mq, msg, retrace_count)`.
@@ -594,8 +657,58 @@ impl<H: EventsHost> Events<H> {
             }
             state.remaining_retraces = cur.retrace_count;
         }
-        if state.ai.mq != 0 {
-            self.host.send_mesg(mem, state.ai.mq, state.ai.msg);
+        for _ in 0..state.ai_playback.vi() {
+            if state.ai.mq != 0 {
+                self.host.send_mesg(mem, state.ai.mq, state.ai.msg);
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_ai_event_a_vi_until_there_is_a_rate_and_a_buffer() {
+        let mut ai = Ai::new();
+        assert_eq!(ai.vi(), 1);
+        ai.rate = 22050;
+        assert_eq!(ai.vi(), 1);
+        ai.rate = 0;
+        ai.buffer = 192;
+        assert_eq!(ai.vi(), 1);
+    }
+
+    #[test]
+    fn ai_events_come_as_buffers_are_played() {
+        let mut ai = Ai::new();
+        ai.rate = 22050;
+        ai.buffer = 192;
+        let counts: Vec<u64> = (0..600).map(|_| ai.vi()).collect();
+        // Ten seconds of 192-frame buffers, at 22,050 frames a second.
+        assert_eq!(counts.iter().sum::<u64>(), 22050 * 10 / 192);
+        assert!(counts.iter().all(|&n| n == 1 || n == 2), "{counts:?}");
+    }
+
+    #[test]
+    fn the_ai_is_saved() {
+        let mut ai = Ai::new();
+        ai.rate = 32000;
+        ai.buffer = 400;
+        ai.vi();
+        let words = ai.save();
+        let mut next = words
+            .iter()
+            .copied()
+            .map(Some)
+            .chain(std::iter::repeat(None));
+        let back = Ai::load(&mut || next.next().flatten()).expect("loads");
+        assert_eq!(
+            (back.rate, back.buffer, back.played),
+            (ai.rate, ai.buffer, ai.played)
+        );
+        let mut short = words[..2].iter().copied();
+        assert!(Ai::load(&mut || short.next()).is_none());
     }
 }

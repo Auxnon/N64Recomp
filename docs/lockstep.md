@@ -15,6 +15,11 @@ Made for Gauntlet Legends, but nothing in either crate knows about that game.
   that reads it or passes a message. Events are run by the waiting game thread, not by host
   threads.
 - **Inputs are read once per frame**, for all four ports, at the video interrupt.
+- **Sound is timed by the frames too.** The audio interface's event, which a real one sends as it
+  takes the next buffer, goes out at the video interrupts: one for each buffer's length of
+  sound played during the frame (`sched/events.rs`, `Ai`). What the sound card has played never
+  counts, so `osAiGetLength` (which Gauntlet doesn't call) would drift. Sound for frames that
+  aren't drawn isn't played, so a machine catching up is quiet.
 - **The renderer can't be noticed.** Images fast3d would write back to game memory go to a
   private copy (`recomp-render/src/shadow.rs`). So drawing can be skipped, which is how a
   machine catches up: about 900 frames a second here, with the memory checks on.
@@ -61,6 +66,9 @@ RECOMP_REPLAY=a.rec RECOMP_ROLLBACK_TEST=300,60 ./Game rom.z64
 # In a network game: go wrong on purpose at frame 5000, on this machine alone
 RECOMP_NET_JOIN=<host> RECOMP_DESYNC_TEST=5000 ./Game rom.z64
 ```
+
+`RECOMP_AUDIO_DUMP=<file>` writes every buffer the game plays to a file, as raw 16-bit stereo, at
+the rate it prints, also without a sound card or window.
 
 `RECOMP_HASH_PAGES=1` lists which pages changed each frame, which finds what differs first.
 Look at the picture too: two copies stuck on the same screen are also identical. Copies on one

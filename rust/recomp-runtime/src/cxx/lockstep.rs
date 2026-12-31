@@ -224,6 +224,12 @@ impl Lockstep {
         })
     }
 
+    /// Whether the sound the game makes now is played: as its frames are drawn, so not while
+    /// catching up. Always outside lockstep mode.
+    pub fn plays_sound(&self) -> bool {
+        self.state().is_none_or(|state| lock(state).draw)
+    }
+
     /// This frame's controllers.
     pub fn pads(&self) -> Option<Frame> {
         self.state().map(|state| {

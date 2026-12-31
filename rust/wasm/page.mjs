@@ -6,6 +6,7 @@
 import { Files } from './files.mjs';
 import { Ring } from './net-ring.mjs';
 import { INPUT_WORDS, watchInput } from './input.mjs';
+import { play } from './sound.mjs';
 
 const PAGE = 65536;
 /** The most memory the program may use, as Rust links it by default. */
@@ -79,6 +80,7 @@ export async function connect(game, { server = new URL('net', document.baseURI),
  *   files       {path: Uint8Array} to begin with
  *   args, env   {name: value} for `env`
  *   net         what `connect` returned, to play with others
+ *   sound       what sound.mjs's `sound` returned, to hear it
  *   print       gets each line it prints
  *   message     gets each message for the player
  *   exited      gets its status when it ends
@@ -136,6 +138,7 @@ export async function start(options) {
         renderer.postMessage({ canvas, memory, sync, bytes: GAME_MEMORY, pictures }, [canvas]);
     });
 
+    if (options.sound) play(options.sound);
     const shared = {
         module: options.program,
         memory,
@@ -144,6 +147,7 @@ export async function start(options) {
         fileMemory,
         threads: new Int32Array(new SharedArrayBuffer(4)),
         netMemory: options.net?.memory,
+        soundMemory: options.sound?.memory,
         args: ['game', ...options.args ?? []],
         env: Object.entries({ ...options.env, ...options.net?.env }).map(([name, value]) => `${name}=${value}`),
         start: performance.timeOrigin,

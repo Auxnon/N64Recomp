@@ -631,7 +631,18 @@ So that a friend can join a game of Gauntlet without building anything.
     both at 60 frames a second, with an input delay of 4 frames. Not yet over the internet.
   - WebSocket is TCP, so a lost packet delays those behind it; WebRTC wouldn't.
   - A browser and a desktop game can't play together yet: nothing joins the relay to UDP.
-- Still to do: sound, keeping saves, WebRTC, and the check on return addresses that
+- **Step 5 (2026-12-31): sound,** on the desktop and in a browser. Gauntlet's audio microcode
+  (its own, which works through voice records, not a command list) is recompiled by RSPRecomp
+  and run with N64ModernRuntime's vector unit (`recomp-runtime/include/librecomp`,
+  `c/rsp.cpp`), built in WebAssembly without a C++ library. The audio interface's event is timed
+  by the frames (`sched/events.rs`): sent once a frame, as before, the game made half the sound
+  it plays. A page plays it through an AudioWorklet reading a ring in shared memory
+  (`sound*.mjs`); both it and the desktop play up to 0.5% faster or slower to keep about 60 ms
+  queued, as the clocks drift.
+  - **Result:** 50.01 s of sound in 3,000 frames, the same on both clocks, and memory identical
+    in WebAssembly for 8,000 frames. In headless Chromium the queue stayed between 45 and 60 ms
+    for 25 s.
+- Still to do: keeping saves, WebRTC, and the check on return addresses that
   `cxx/state.rs` makes before it takes over another machine's game, which has no counterpart in
   WebAssembly.
 

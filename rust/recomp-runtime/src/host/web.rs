@@ -5,7 +5,7 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use recomp_lockstep::hash::RDRAM_BYTES;
 use recomp_lockstep::net::link::{self, Received, Role, Socket};
@@ -33,6 +33,8 @@ mod js {
         /// Waits up to `ms` for a datagram, and writes it (up to `room` bytes) and who it is
         /// from. Returns its length, [`NOTHING`], or [`GONE`] if that player has left.
         pub fn net_receive(bytes: *mut u8, room: usize, from: *mut u32, ms: u32) -> i32;
+        /// Plays `frames` frames of 16-bit stereo at `rate` a second, if the page plays sound.
+        pub fn audio(samples: *const i16, frames: usize, rate: u32);
         /// Shows the player a message, in UTF-8.
         pub fn message(text: *const u8, bytes: usize);
     }
@@ -100,10 +102,22 @@ pub fn message_box(text: &str) {
     unsafe { js::message(text.as_ptr(), text.len()) };
 }
 
-pub fn set_audio_rate(_rate: u32) {}
+/// The sound's frames per second.
+static AUDIO_RATE: AtomicU32 = AtomicU32::new(48000);
 
-pub fn queue_audio(_samples: &[i16]) {}
+pub fn set_audio_rate(rate: u32) {
+    AUDIO_RATE.store(rate, Ordering::Relaxed);
+}
 
+/// Hands the page the samples, left and right in turn: `audio.mjs` plays them.
+pub fn queue_audio(samples: &[i16]) {
+    let rate = AUDIO_RATE.load(Ordering::Relaxed);
+    // SAFETY: only reads the samples.
+    unsafe { js::audio(samples.as_ptr(), samples.len() / 2, rate) };
+}
+
+/// Not known here (`osAiGetLength`, which Gauntlet doesn't use, isn't on lockstep mode's clock
+/// anyway).
 pub fn queued_audio_frames() -> usize {
     0
 }

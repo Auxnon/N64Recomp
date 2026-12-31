@@ -11,6 +11,7 @@ use recomp_abi::{Gpr, RecompContext, recomp_export, reg};
 
 use super::machine;
 use crate::cxx::events::EVENTS;
+use crate::cxx::lockstep::LOCKSTEP;
 use crate::cxx::sched::SCHEDULER;
 use crate::cxx::tasks::recomp_rs_submit_rsp_task;
 use crate::cxx::timer;
@@ -209,6 +210,29 @@ recomp_export! {
     }
 }
 
+/// With `RECOMP_AUDIO_DUMP=<file>`, every buffer the game plays is appended to that file as raw
+/// 16-bit little-endian stereo, at the rate the game set (`RECOMP_AUDIO_DUMP` tells it on stderr).
+fn dump_audio(samples: &[i16]) {
+    use std::io::Write;
+    use std::sync::{Mutex, OnceLock};
+    static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
+    let file = FILE.get_or_init(|| {
+        let path = std::env::var_os("RECOMP_AUDIO_DUMP")?;
+        let file = std::fs::File::create(&path).expect("RECOMP_AUDIO_DUMP: create the file");
+        Some(Mutex::new(file))
+    });
+    if let Some(file) = file {
+        let bytes: Vec<u8> = samples
+            .iter()
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect();
+        let mut file = file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        file.write_all(&bytes).expect("RECOMP_AUDIO_DUMP: write");
+    }
+}
+
 /// How much less sound `osAiGetLength` reports than there is, in 60ths of a second, so that the
 /// game makes more in time even if this machine is a little late.
 const AUDIO_AHEAD: f32 = 0.5;
@@ -219,8 +243,12 @@ recomp_export! {
     /// `s32 osAiSetFrequency(u32 frequency)`
     fn osAiSetFrequency_recomp(_mem: &GuestMemory, ctx: &mut RecompContext) {
         let rate = ctx.arg_u32(0);
+        if std::env::var_os("RECOMP_AUDIO_DUMP").is_some() {
+            eprintln!("RECOMP_AUDIO_DUMP: osAiSetFrequency({rate})");
+        }
         ctx.r[reg::V0] = rate.into();
         set_audio_rate(rate);
+        EVENTS.ai_set_frequency(rate);
     }
 
     /// `s32 osAiSetNextBuffer(void* samples, u32 bytes)`: 16-bit samples, left and right in turn.
@@ -230,7 +258,11 @@ recomp_export! {
         let samples: Vec<i16> = (0..2 * frames)
             .map(|n| mem.read_i16(address.wrapping_add(2 * n)))
             .collect();
-        machine::queue_audio(&samples);
+        EVENTS.ai_queue(frames as u32);
+        if LOCKSTEP.plays_sound() {
+            machine::queue_audio(&samples);
+        }
+        dump_audio(&samples);
         ctx.r[reg::V0] = 0;
     }
 

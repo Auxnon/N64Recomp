@@ -3,11 +3,12 @@
 import { Files } from './files.mjs';
 import { NOTHING, Ring } from './net-ring.mjs';
 import { DRAW, SHOW, TAKEN, SENT } from './renderer-messages.mjs';
+import { SoundRing } from './sound-ring.mjs';
 import { wasi } from './wasi.mjs';
 
 onmessage = ({ data }) => {
     const { module, memory, threads, fileMemory, args, env, start, thread } = data;
-    const { renderer, sync, input, net, netMemory } = data;
+    const { renderer, sync, input, net, netMemory, soundMemory } = data;
 
     // Lines are printed whole.
     const partial = ['', '', ''];
@@ -32,6 +33,7 @@ onmessage = ({ data }) => {
     };
 
     const ring = netMemory && new Ring(netMemory);
+    const sound = soundMemory && new SoundRing(soundMemory);
 
     const imports = {
         ...wasi(memory, {
@@ -69,6 +71,9 @@ onmessage = ({ data }) => {
                 const got = ring.take(new Uint8Array(memory.buffer, at, room), ms);
                 new Uint32Array(memory.buffer, from, 1)[0] = got.from;
                 return got.length;
+            },
+            audio(at, frames, rate) {
+                sound?.write(new Int16Array(memory.buffer, at, frames * 2), rate);
             },
             message(at, bytes) {
                 const text = new Uint8Array(memory.buffer, at, bytes).slice();

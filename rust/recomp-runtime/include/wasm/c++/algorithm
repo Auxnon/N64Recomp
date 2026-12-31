@@ -1,0 +1,12 @@
+// In place of the C++ library's, for the RSP's vector unit in WebAssembly (librecomp/rsp.hpp):
+// all it uses is std::min.
+#pragma once
+
+namespace std {
+template <class T> constexpr const T& min(const T& a, const T& b) {
+    return b < a ? b : a;
+}
+template <class T> constexpr const T& max(const T& a, const T& b) {
+    return a < b ? b : a;
+}
+}

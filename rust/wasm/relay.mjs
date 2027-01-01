@@ -5,6 +5,10 @@
 // on a message is a player's number (4 bytes, big-endian) and a datagram: whom it is for, and
 // when it arrives, whom it is from. The host's number is 0. No datagram: that player has left.
 // Players only reach the host, and the host everyone.
+//
+// Text from then on is for direct.mjs, to connect browsers directly: JSON {to, signal} from the
+// host, or {signal} from a player (to the host), arrives as {from, signal}. The answer's `ice`
+// says which servers it may use to find its addresses, and without it, not to try.
 
 import { createHash, randomInt } from 'node:crypto';
 
@@ -20,6 +24,8 @@ const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const CODE_LENGTH = 5;
 /** Networks forget connections with nothing on them. */
 const PING_EVERY = 20_000;
+/** Where browsers may learn their public addresses: the site is behind Cloudflare already. */
+export const ICE = [{ urls: 'stun:stun.cloudflare.com:3478' }];
 
 const [MORE, TEXT, BINARY, CLOSE, PING, PONG] = [0, 1, 2, 8, 9, 10];
 
@@ -32,7 +38,7 @@ class Connection {
         this.partial = null;
         this.closed = false;
         this.answered = true;
-        this.onmessage = this.onclose = () => {};
+        this.onmessage = this.ontext = this.onclose = () => {};
         socket.setNoDelay(true);
         socket.setTimeout(0);
         socket.on('data', (data) => this.read(data));
@@ -65,6 +71,11 @@ class Connection {
 
     tell(answer) {
         this.write(TEXT, Buffer.from(JSON.stringify(answer)));
+    }
+
+    /** What direct.mjs says to this one's. */
+    signal(from, signal) {
+        if (this.socket.writableLength <= MOST_WAITING) this.tell({ from, signal });
     }
 
     send(from, bytes) {
@@ -112,15 +123,29 @@ class Connection {
             if (parts.reduce((sum, part) => sum + part.length, 0) > MOST) return this.end();
             this.partial = last ? null : { kind: whole, parts };
             if (last && whole === BINARY) this.onmessage(Buffer.concat(parts));
+            if (last && whole === TEXT) this.ontext(Buffer.concat(parts).toString());
         }
     }
 }
 
-/** Has `server` (node:http's) pass datagrams on at `path`, for the requests that are `allowed`. */
-export function relay(server, { path = '/net', allowed = () => true } = {}) {
+/**
+ * Has `server` (node:http's) pass datagrams on at `path`, for the requests that are `allowed`.
+ * `ice` is what browsers are told to use to connect directly (RTCIceServers), or null if not to.
+ */
+export function relay(server, { path = '/net', allowed = () => true, ice = ICE } = {}) {
     /** By code: the players by number. */
     const games = new Map();
     const nothing = Buffer.alloc(0);
+    const answer = (code) => (ice ? { code, ice } : { code });
+    /** A signal from direct.mjs, or null. */
+    const signal = (text) => {
+        try {
+            const message = JSON.parse(text);
+            return message?.signal !== undefined ? message : null;
+        } catch {
+            return null;
+        }
+    };
 
     const newCode = () => {
         for (;;) {
@@ -142,6 +167,10 @@ export function relay(server, { path = '/net', allowed = () => true } = {}) {
             const to = message.length > 4 ? message.readUInt32BE(0) : 0;
             if (to !== 0) players.get(to)?.send(0, message.subarray(4));
         };
+        connection.ontext = (text) => {
+            const message = signal(text);
+            if (message && message.to !== 0) players.get(message.to)?.signal(0, message.signal);
+        };
         connection.onclose = () => {
             games.delete(code);
             players.delete(0);
@@ -150,7 +179,7 @@ export function relay(server, { path = '/net', allowed = () => true } = {}) {
                 player.close();
             }
         };
-        connection.tell({ code });
+        connection.tell(answer(code));
     };
 
     const join = (connection, code) => {
@@ -167,11 +196,15 @@ export function relay(server, { path = '/net', allowed = () => true } = {}) {
         connection.onmessage = (message) => {
             if (message.length > 4) players.get(0)?.send(number, message.subarray(4));
         };
+        connection.ontext = (text) => {
+            const message = signal(text);
+            if (message) players.get(0)?.signal(number, message.signal);
+        };
         connection.onclose = () => {
             players.delete(number);
             players.get(0)?.send(number, nothing);
         };
-        connection.tell({ code });
+        connection.tell(answer(code));
     };
 
     server.on('upgrade', (request, socket, first) => {

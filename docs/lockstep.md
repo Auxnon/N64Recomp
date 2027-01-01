@@ -56,6 +56,17 @@ before. `RECOMP_NET_REPLAY=1` makes a joiner do that from the start.
 
 The ROM and the protocol version must match, or the host refuses.
 
+In a browser, which can't use UDP, the datagrams go through the server that has the page
+(`rust/wasm/relay.mjs`, by WebSocket), players only to the host. Each player also offers the host a
+WebRTC data channel that drops and reorders as UDP does (`rust/wasm/direct.mjs`), with the offer
+and the addresses passed on by the relay. Once it is open, the datagrams to and from that player go
+that way instead; until then, or if it can't be made (as behind some NATs: there is no TURN
+server), or if it closes, they go through the relay. The game sees the same socket and the same
+numbers either way. The server's `ICE_SERVERS` says where browsers learn their public addresses
+(Cloudflare's STUN server unless set): empty for none, `off` not to try. The console says which
+way each player's datagrams take (`[direct] ...: direct` or `through the server`), and so does a
+line over the picture.
+
 ## Falling out of step, and back in
 
 Every 60 frames each player's memory (a hash of all 8 MB, the clock and the TLB) is compared

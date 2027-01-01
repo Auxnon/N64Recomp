@@ -5,11 +5,11 @@ import http from 'node:http';
 import test from 'node:test';
 
 import { GONE, NOTHING, Ring } from './net-ring.mjs';
-import { relay } from './relay.mjs';
+import { ICE, relay } from './relay.mjs';
 
-const serve = async (t) => {
+const serve = async (t, options) => {
     const server = http.createServer();
-    relay(server);
+    relay(server, options);
     await new Promise((ready) => server.listen(0, '127.0.0.1', ready));
     t.after(() => server.close());
     const { port } = server.address();
@@ -27,6 +27,7 @@ const serve = async (t) => {
             next: () => (came.length ? Promise.resolve(came.shift())
                 : new Promise((then) => waiting.push(then))),
             send: (to, text) => socket.send(Buffer.concat([Buffer.from([0, 0, 0, to]), Buffer.from(text)])),
+            tell: (what) => socket.send(typeof what === 'string' ? what : JSON.stringify(what)),
             close: () => socket.close(),
         };
     };
@@ -35,10 +36,11 @@ const serve = async (t) => {
 test('a host and its players reach each other, and hear who leaves', async (t) => {
     const connect = await serve(t);
     const host = connect('host');
-    const { code } = await host.next();
+    const { code, ice } = await host.next();
     assert.match(code, /^[A-Z2-9]{5}$/);
+    assert.deepEqual(ice, ICE);
     const one = connect(`join=${code.toLowerCase()}`);
-    assert.deepEqual(await one.next(), { code });
+    assert.deepEqual(await one.next(), { code, ice });
     const two = connect(`join=${code}`);
     await two.next();
 
@@ -62,6 +64,41 @@ test('a host and its players reach each other, and hear who leaves', async (t) =
     assert.equal(await late.next(), 'closed');
 });
 
+test('what connects browsers directly goes between the host and a player, as text', async (t) => {
+    const connect = await serve(t);
+    const host = connect('host');
+    const { code } = await host.next();
+    const one = connect(`join=${code}`);
+    const two = connect(`join=${code}`);
+    await one.next();
+    await two.next();
+
+    const offer = { description: { type: 'offer', sdp: 'v=0' } };
+    // Whom a player sends it to makes no difference: only the host is reached.
+    two.tell({ to: 1, signal: offer });
+    assert.deepEqual(await host.next(), { from: 2, signal: offer });
+    host.tell({ to: 2, signal: { candidate: null } });
+    assert.deepEqual(await two.next(), { from: 0, signal: { candidate: null } });
+    // Neither what isn't a signal, nor a signal to nobody, nor to the host itself, gets through.
+    host.tell('not JSON');
+    host.tell({ to: 1 });
+    host.tell({ to: 9, signal: 1 });
+    host.tell({ to: 0, signal: 1 });
+    host.tell({ to: 1, signal: 'last' });
+    assert.deepEqual(await one.next(), { from: 0, signal: 'last' });
+    // Datagrams are as before.
+    one.send(0, 'still');
+    assert.deepEqual(await host.next(), [1, 'still']);
+});
+
+test('the server can say which servers to find addresses with, or not to connect directly', async (t) => {
+    const mine = [{ urls: 'stun:stun.example:3478' }];
+    const host = (await serve(t, { ice: mine }))('host');
+    assert.deepEqual((await host.next()).ice, mine);
+    const none = (await serve(t, { ice: null }))('host');
+    assert.equal((await none.next()).ice, undefined);
+});
+
 test('other sites and messages that are too long are turned away', async (t) => {
     const connect = await serve(t);
     assert.equal(await connect('host', 'http://elsewhere.example').next(), 'closed');
@@ -69,6 +106,10 @@ test('other sites and messages that are too long are turned away', async (t) => 
     await host.next();
     host.send(1, 'x'.repeat(3000));
     assert.equal(await host.next(), 'closed');
+    const other = connect('host');
+    await other.next();
+    other.tell({ to: 1, signal: 'x'.repeat(3000) });
+    assert.equal(await other.next(), 'closed');
 });
 
 test('a message that comes in parts is put together', async (t) => {

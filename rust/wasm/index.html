@@ -112,6 +112,7 @@
         const net = choice === 'alone' ? undefined
             : await connect(choice === 'host' ? { host: true } : { join: code.value }, {
                 lost: () => tell('The connection to the server is lost.', 10),
+                news: (line) => tell(line, 6),
             });
         const [width, height] = fit();
         Object.assign(canvas, { width, height });

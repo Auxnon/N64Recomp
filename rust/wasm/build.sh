@@ -20,7 +20,7 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 # Whatever else is given goes to cargo.
 wasm-pack build "$here/../recomp-web" --release --target web --no-typescript --no-pack \
     --out-dir "$folder/renderer" -- "$@"
-cp "$here"/index.html "$here"/{page,thread,renderer,renderer-messages,files,input,net,net-ring,sound,sound-ring,sound-worklet,touch,wasi}.mjs "$folder"
+cp "$here"/index.html "$here"/{page,thread,renderer,renderer-messages,files,input,net,net-ring,direct,sound,sound-ring,sound-worklet,touch,wasi}.mjs "$folder"
 cp "$game" "$folder/game.wasm"
 node -e '
     const [title, keys, touch] = process.argv.slice(1);

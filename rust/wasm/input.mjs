@@ -19,9 +19,10 @@ const KEYS = new Map([
 
 /**
  * Keeps `words` (a shared Int32Array of INPUT_WORDS) current, and `print`s which gamepads it
- * can't use. Returns a function that stops it.
+ * can't use. `touch` (touch.mjs's TouchPad), if there is one, is the last gamepad when the
+ * browser has none there. Returns a function that stops it.
  */
-export function watchInput(words, print) {
+export function watchInput(words, print, touch) {
     const stop = new AbortController();
     const on = (name, f) => addEventListener(name, f, { signal: stop.signal });
 
@@ -48,6 +49,11 @@ export function watchInput(words, print) {
         for (let n = 0; n < PADS; n++) {
             const at = KEY_WORDS + n * PAD_WORDS;
             const pad = pads[n];
+            if (n === PADS - 1 && !pad?.connected && touch?.connected) {
+                const axes = [touch.x, touch.y, 0, 0].map((axis) => Math.round(axis * AXIS));
+                words.set([1, touch.buttons, ...axes], at);
+                continue;
+            }
             if (pad?.connected && pad.mapping === 'standard') {
                 words[at + 1] = pad.buttons.slice(0, 16)
                     .reduce((all, button, bit) => all | (button.pressed ? 1 << bit : 0), 0);

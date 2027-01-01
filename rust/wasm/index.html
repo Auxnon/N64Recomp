@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width">
+<meta name="viewport" content="width=device-width, viewport-fit=cover">
 <title>Recompiled game</title>
 <link rel="icon" href="data:,">
 <style>
@@ -39,6 +39,7 @@
 <script type="module">
     import { connect, missing, start } from './page.mjs';
     import { sound } from './sound.mjs';
+    import { touchPad } from './touch.mjs';
 
     const canvas = document.querySelector('canvas');
     const say = (text) => {
@@ -61,7 +62,9 @@
     const query = [...new URLSearchParams(location.search)];
     const settings = Object.fromEntries(query.filter(([name]) => /^[A-Z0-9_]+$/.test(name)));
 
-    const { title, keys } = await (await fetch('game.json')).json();
+    const { title, keys, touch: buttons } = await (await fetch('game.json')).json();
+    // Shown once the screen is touched.
+    const touch = touchPad(buttons);
     document.title = title;
     document.querySelector('h1').textContent = title;
     document.querySelector('#keys').textContent = keys;
@@ -120,6 +123,7 @@
             canvas,
             net,
             sound,
+            touch,
             files: { '/game.z64': rom },
             args: ['/game.z64'],
             env: { HOME: '/', XDG_DATA_HOME: '/data', RECOMP_LOCKSTEP: '1', ...settings },

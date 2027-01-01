@@ -99,7 +99,7 @@ export async function start(options) {
     const workers = new Set(options.net ? [options.net.worker] : []);
     let ended = false;
     const input = new Int32Array(new SharedArrayBuffer(INPUT_WORDS * 4));
-    const stopInput = watchInput(input, print);
+    const stopInput = watchInput(input, print, options.touch);
     const end = (status) => {
         if (ended) return;
         ended = true;

@@ -41,6 +41,20 @@ export function watchInput(words, print, touch) {
     // Their releases go elsewhere.
     on('blur', releaseKeys);
 
+    // What is touched goes in at once, as keys do. False if a gamepad has its place.
+    const touched = () => {
+        const at = KEY_WORDS + (PADS - 1) * PAD_WORDS;
+        if (navigator.getGamepads?.()[PADS - 1]?.connected) return false;
+        if (touch.connected) {
+            const axes = [touch.x, touch.y, 0, 0].map((axis) => Math.round(axis * AXIS));
+            words.set([1, touch.buttons, ...axes], at);
+        } else {
+            words.fill(0, at, at + PAD_WORDS);
+        }
+        return true;
+    };
+    if (touch) touch.changed = touched;
+
     const unknown = new Set();
     const look = () => {
         words[0] = document.hasFocus() ? 1 : 0;
@@ -49,11 +63,7 @@ export function watchInput(words, print, touch) {
         for (let n = 0; n < PADS; n++) {
             const at = KEY_WORDS + n * PAD_WORDS;
             const pad = pads[n];
-            if (n === PADS - 1 && !pad?.connected && touch?.connected) {
-                const axes = [touch.x, touch.y, 0, 0].map((axis) => Math.round(axis * AXIS));
-                words.set([1, touch.buttons, ...axes], at);
-                continue;
-            }
+            if (n === PADS - 1 && !pad?.connected && touch?.connected && touched()) continue;
             if (pad?.connected && pad.mapping === 'standard') {
                 words[at + 1] = pad.buttons.slice(0, 16)
                     .reduce((all, button, bit) => all | (button.pressed ? 1 << bit : 0), 0);
@@ -76,6 +86,7 @@ export function watchInput(words, print, touch) {
     return () => {
         clearInterval(timer);
         stop.abort();
+        if (touch) touch.changed = () => {};
         words.fill(0);
     };
 }

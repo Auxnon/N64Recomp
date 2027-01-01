@@ -7,16 +7,23 @@
 // right, 8 and 9 in the middle by the button that makes them small. There is always a stick on the
 // left. The d-pad (12 to 15) isn't drawn.
 
-/** The gamepad's state, as `input.mjs` reads it: web axes have down positive. */
+/**
+ * The gamepad's state, as `input.mjs` reads it: web axes have down positive. `changed` is called
+ * each time it changes: browsers hold timers back for a while after a touch, in case it scrolls,
+ * so what is pressed can't wait to be looked at.
+ */
 export class TouchPad {
     connected = false;
     buttons = 0;
     x = 0;
     y = 0;
+    changed = () => {};
 }
 
 /** How far from its middle the stick is all the way over, as a part of its ring's radius. */
 const FULL = 0.75;
+/** The shortest press, in milliseconds: a tap still lasts a few of the game's frames. */
+const SHORTEST = 50;
 
 const STYLE = `
 .touch { display: none; position: fixed; inset: 0; pointer-events: none; z-index: 2;
@@ -116,14 +123,15 @@ export function touchPad(buttons) {
         pad.buttons = pad.x = pad.y = 0;
         knob.style.transform = '';
         for (const button of root.querySelectorAll('.down')) button.classList.remove('down');
+        pad.changed();
     };
     const showSmall = (value) => {
         small = value;
         root.classList.toggle('small', small);
         hide.textContent = small ? '▴ Buttons' : '▾';
         hide.ariaLabel = small ? 'Show the buttons' : 'Make the buttons small';
-        release();
         pad.connected = shown && !small;
+        release();
     };
     showSmall(false);
     hide.onclick = () => showSmall(!small);
@@ -133,6 +141,7 @@ export function touchPad(buttons) {
         shown = true;
         document.body.classList.add('touching');
         pad.connected = !small;
+        pad.changed();
     }, { capture: true });
 
     const buttonAt = (e) => {
@@ -146,6 +155,7 @@ export function touchPad(buttons) {
         for (const button of root.querySelectorAll('[data-button]')) {
             button.classList.toggle('down', (down >> button.dataset.button & 1) !== 0);
         }
+        pad.changed();
     };
     const moveStick = (e, p) => {
         const reach = p.radius * FULL;
@@ -154,6 +164,7 @@ export function touchPad(buttons) {
         if (length > 1) [x, y] = [x / length, y / length];
         [pad.x, pad.y] = [x, y];
         knob.style.transform = `translate(${x * reach}px, ${y * reach}px)`;
+        pad.changed();
     };
 
     root.addEventListener('pointerdown', (e) => {
@@ -169,7 +180,7 @@ export function touchPad(buttons) {
             moveStick(e, p);
         } else {
             // Sliding from one to another presses that one instead.
-            pointers.set(e.pointerId, { button: buttonAt(e) });
+            pointers.set(e.pointerId, { button: buttonAt(e), since: performance.now() });
             press();
         }
     });
@@ -177,7 +188,9 @@ export function touchPad(buttons) {
         const p = pointers.get(e.pointerId);
         if (p?.stick) moveStick(e, p);
         else if (p) {
-            p.button = buttonAt(e);
+            const button = buttonAt(e);
+            if (button === p.button) return;
+            [p.button, p.since] = [button, performance.now()];
             press();
         }
     });
@@ -188,6 +201,15 @@ export function touchPad(buttons) {
         if (p.stick) {
             pad.x = pad.y = 0;
             knob.style.transform = '';
+        }
+        const left = p.since + SHORTEST - performance.now();
+        if (!p.stick && p.button !== null && left > 0) {
+            // Held a little longer, so that the game sees it.
+            const still = Symbol('released');
+            pointers.set(still, p);
+            setTimeout(() => {
+                if (pointers.delete(still)) press();
+            }, left);
         }
         press();
     };

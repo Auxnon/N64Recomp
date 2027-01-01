@@ -3,6 +3,7 @@
 // The page must be cross-origin isolated (serve.mjs sends the headers for it): the game's threads
 // are workers that share its memory.
 
+import { direct } from './direct.mjs';
 import { Files } from './files.mjs';
 import { Ring } from './net-ring.mjs';
 import { INPUT_WORDS, watchInput } from './input.mjs';
@@ -47,24 +48,29 @@ export async function missing() {
 
 /**
  * Connects to others: `game` is {host: true} for a new game, or {join: <its code>}. `server` is
- * where relay.mjs is, if not next to this page, and `lost` is called if it goes away. Returns
- * what `start` needs, with the game's code as `code`. Throws an error for the player to read.
+ * where relay.mjs is, if not next to this page, and `lost` is called if it goes away. `ice`, if
+ * given, is what direct.mjs uses instead of what the server says, and `news` gets its lines for
+ * the player. Returns what `start` needs, with the game's code as `code`. Throws an error for the
+ * player to read.
  */
-export async function connect(game, { server = new URL('net', document.baseURI), lost } = {}) {
+export async function connect(game, options = {}) {
+    const { server = new URL('net', document.baseURI), lost, ice, news } = options;
     const url = new URL(server);
     url.protocol = url.protocol.replace('http', 'ws');
     url.search = game.host ? '?host' : `?join=${encodeURIComponent(game.join)}`;
     const memory = Ring.memory();
     const worker = new Worker(new URL('./net.mjs', import.meta.url), { type: 'module' });
     worker.postMessage({ url: url.href, memory });
-    const { code, error } = await new Promise((answer) => {
-        worker.onmessage = ({ data }) => answer(data);
-        worker.onerror = (e) => answer({ error: e.message });
+    const answer = await new Promise((reply) => {
+        worker.onmessage = ({ data }) => reply(data);
+        worker.onerror = (e) => reply({ error: e.message });
     });
+    const { code, error } = answer;
     if (error) {
         worker.terminate();
         throw new Error(error);
     }
+    direct(worker, { host: Boolean(game.host), ice: ice === undefined ? answer.ice : ice, news });
     worker.onmessage = ({ data }) => {
         if (data.lost) lost?.();
     };

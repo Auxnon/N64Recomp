@@ -57,8 +57,11 @@ const askForCode = (problem) => `<!doctype html>
 </html>
 `;
 
-/** A node:http server for `folder`; `code` is the access code, if there is one. */
-export function site(folder, { code = '', wrong = WRONG } = {}) {
+/**
+ * A node:http server for `folder`; `code` is the access code, if there is one. `ice` is for
+ * relay.mjs: what browsers use to connect directly.
+ */
+export function site(folder, { code = '', wrong = WRONG, ice } = {}) {
     const root = fs.realpathSync(folder);
     const token = code && digest(code);
 
@@ -146,6 +149,6 @@ export function site(folder, { code = '', wrong = WRONG } = {}) {
             send(request, response);
         }
     });
-    relay(server, { allowed: (request) => refusal(request) === null });
+    relay(server, { allowed: (request) => refusal(request) === null, ice });
     return server;
 }
